@@ -1,5 +1,6 @@
 {
-  "version": "0.2.19",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.19.zip",
-  "notes": "仪表盘小助理对所有成员开放（高层看团队口径与图表，成员看自己的昨天完成/关闭、今天待办与过期）；问候语新增中午好时段；BUG 解决人与解决时间取禅道「由谁解决」；燃尽图支持上周/本周/自定义区间；列表顶部返回来源页。"
+  "version": "0.2.20",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.20.zip",
+  "notes": "小助理表情扩到 13 个并统一尺寸，换表情不再跳动；情绪话术顺序轮换、工作提醒各配表情。",
+  "sha256": "e879933311d80480a42ebe92d9afc4f464c1cd0238040ed3f4397a9efe8b1650"
 }

@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION = 'v0.2.19';
+    const PLUGIN_VERSION = 'v0.2.20';
     const HEADERS = { 'x-zentao-client': '1' };
     const LAYOUT_KEY = 'dsh-zentao-layout-v1';
     const LAYOUT_VERSION = 2;
@@ -7800,25 +7800,26 @@ window.__ModuleLoader__.load({
       };
 
       // 仪表盘顶部的「小助理」：高层管理才展示，左气泡右形象，形象跟着场景变。
-      const ASSISTANT_FACES = ['nod', 'happy', 'excited', 'sorry', 'confused', 'thinking'];
+      const ASSISTANT_FACES = ['nod', 'happy', 'excited', 'sorry', 'confused', 'thinking',
+        'idea', 'working', 'thumbs', 'love', 'surprised', 'resting', 'celebrate'];
       // 点一下助手换个说法；语料偏「情绪价值」，不重复上一次。
       const MOOD_LINES = [
-        { face: 'nod', text: '今天能推到这一步已经很稳了，剩下的明天再说也不迟。' },
-        { face: 'happy', text: '延期的数字只是提醒排期，不代表你和团队做得不好。' },
-        { face: 'excited', text: '上个季度卡了那么久的坑，你们最后不也都填上了。' },
-        { face: 'nod', text: '先喝口水，再看一眼清单——事情没有想象中那么多。' },
-        { face: 'happy', text: '别的部门不一定看得见，但你清楚团队这周比上周更顺。' },
-        { face: 'nod', text: '忙到一直在救火的时候，你已经在替团队扛掉了最难的那部分。' },
-        { face: 'excited', text: '慢慢来比较快：一次只推一件，比同时抓五件稳。' },
-        { face: 'happy', text: '该收工就收工，饼不会因为今晚不加班就跑掉。' },
-        { face: 'nod', text: '有几个人这个月一直很拼，值得在周会上被点名夸一句。' },
-        { face: 'sorry', text: '要是有人拖了后腿，先别急着上火，问一句原因往往更快。' },
+        { face: 'resting', text: '今天能推到这一步已经很稳了，剩下的明天再说也不迟。' },
+        { face: 'love', text: '延期的数字只是提醒排期，不代表你和团队做得不好。' },
+        { face: 'celebrate', text: '上个季度卡了那么久的坑，你们最后不也都填上了。' },
+        { face: 'thinking', text: '先喝口水，再看一眼清单——事情没有想象中那么多。' },
+        { face: 'thumbs', text: '别的部门不一定看得见，但你清楚团队这周比上周更顺。' },
+        { face: 'surprised', text: '忙到一直在救火的时候，你已经在替团队扛掉了最难的那部分。' },
+        { face: 'idea', text: '慢慢来比较快：一次只推一件，比同时抓五件稳。' },
+        { face: 'resting', text: '该收工就收工，饼不会因为今晚不加班就跑掉。' },
+        { face: 'love', text: '有几个人这个月一直很拼，值得在周会上被点名夸一句。' },
+        { face: 'happy', text: '要是有人拖了后腿，先别急着上火，问一句原因往往更快。' },
       ];
+      // 第一次随机，之后按顺序轮换：十句各不相同，表情也跟着挨个换。
       const nextMoodIndex = (current) => {
         if (MOOD_LINES.length <= 1) return 0;
-        let index = current === null || current === undefined ? Math.floor(Math.random() * MOOD_LINES.length) : current;
-        while (index === current) index = Math.floor(Math.random() * MOOD_LINES.length);
-        return index;
+        if (current === null || current === undefined) return Math.floor(Math.random() * MOOD_LINES.length);
+        return (current + 1) % MOOD_LINES.length;
       };
       const assistantFaceUrl = (name) =>
         '/zentao/asset/assistant/' + (ASSISTANT_FACES.indexOf(name) >= 0 ? name : 'nod') + '.webp';
@@ -7943,7 +7944,7 @@ window.__ModuleLoader__.load({
             greeting: personalName ? personalName + '，' + timeGreeting : timeGreeting,
             lines,
             chips,
-            face: overdue > 0 ? 'sorry' : solved + closedStories + closedBugs > 0 ? 'happy' : 'nod',
+            face: overdue > 0 ? 'sorry' : solved > 0 ? 'thumbs' : closedStories + closedBugs > 0 ? 'happy' : 'nod',
             mode: 'personal',
           };
         }
@@ -7983,7 +7984,7 @@ window.__ModuleLoader__.load({
             { label: '上月任务', value: lastMonth.tasksDone || 0, go: { kind: 'tasks-closed', from: lastMonth.from, to: lastMonth.to } },
           );
           const delays = (week.iterationsDelayed || 0) + (week.tasksDelayed || 0);
-          face = delays > 0 ? 'sorry' : (thisMonth.tasksDone || 0) + (thisMonth.storiesClosed || 0) > 0 ? 'happy' : 'nod';
+          face = delays > 0 ? 'sorry' : (thisMonth.tasksDone || 0) > 0 ? 'thumbs' : (thisMonth.storiesClosed || 0) > 0 ? 'happy' : 'nod';
         } else if (mode === 'last-month') {
           const lastMonth = data.lastMonth || {};
           lines.push([
@@ -8005,7 +8006,7 @@ window.__ModuleLoader__.load({
             { label: '延期任务', value: week.tasksDelayed || 0, alert: (week.tasksDelayed || 0) > 0, go: { kind: 'tasks-open', status: '__overdue__' } },
           );
           const delays = (week.iterationsDelayed || 0) + (week.tasksDelayed || 0);
-          face = delays > 0 ? 'sorry' : (lastMonth.tasksDone || 0) + (lastMonth.storiesClosed || 0) > 0 ? 'happy' : 'nod';
+          face = delays > 0 ? 'sorry' : (lastMonth.tasksDone || 0) > 0 ? 'thumbs' : (lastMonth.storiesClosed || 0) > 0 ? 'happy' : 'nod';
         } else if (mode === 'week-last' || mode === 'week-this') {
           const period = mode === 'week-this' ? data.thisWeek || {} : week;
           const prefix = mode === 'week-this' ? '本周团队已经关闭了 ' : '上周团队有 ';
@@ -8044,7 +8045,7 @@ window.__ModuleLoader__.load({
             { label: '延期任务', value: week.tasksDelayed || 0, alert: (week.tasksDelayed || 0) > 0, go: { kind: 'tasks-open', status: '__overdue__' } },
           );
           const delays = (week.iterationsDelayed || 0) + (week.tasksDelayed || 0);
-          face = delays > 0 ? 'sorry' : mode === 'week-last' ? 'excited' : (period.tasksDone || 0) > 0 ? 'happy' : 'nod';
+          face = delays > 0 ? 'sorry' : mode === 'week-last' ? 'celebrate' : (period.tasksDone || 0) > 0 ? 'thumbs' : 'nod';
         } else {
           lines.push([
             '昨天团队关闭了 ',
@@ -8102,7 +8103,8 @@ window.__ModuleLoader__.load({
             { label: '我的过期', value: me.overdue || 0, alert: (me.overdue || 0) > 0, go: { kind: 'tasks-open', member: me.account || '', status: '__overdue__' } },
           );
           if (me.overdue) face = 'sorry';
-          else if ((day.tasksDone || 0) + (day.storiesClosed || 0) + (day.bugsClosed || 0) > 0) face = 'happy';
+          else if ((day.tasksDone || 0) > 0) face = 'thumbs';
+          else if ((day.storiesClosed || 0) + (day.bugsClosed || 0) > 0) face = 'happy';
           else face = 'nod';
         }
         return { greeting, lines, chips, face, mode };
@@ -8281,14 +8283,14 @@ window.__ModuleLoader__.load({
         const doneToday = me.solvedToday || 0;
         const link = (value, go) => ({ text: String(value || 0), go });
         if (minutes >= 11 * 60 + 30 && minutes < 12 * 60) {
-          return [
+          return { face: 'resting', lines: [
             '快 12 点了，今天你已经完成 ',
             link(doneToday, { kind: 'tasks-done-by', member: me.account, from: todayKey, to: todayKey }),
             ' 个任务，先吃饭休息一下吧。',
-          ];
+          ] };
         }
         if (minutes >= 13 * 60 + 30 && minutes <= 14 * 60 + 10) {
-          return [
+          return { face: 'working', lines: [
             '下午还有 ',
             link(me.pending, { kind: 'tasks-open', member: me.account, status: '__todo__' }),
             ' 个任务、',
@@ -8296,14 +8298,14 @@ window.__ModuleLoader__.load({
             ' 个 BUG、',
             link(me.openStories, { kind: 'stories-open', member: me.account }),
             ' 个需求没完成，加油。',
-          ];
+          ] };
         }
         if (minutes >= 18 * 60 + 30 && minutes < 19 * 60) {
-          return [
+          return { face: 'celebrate', lines: [
             '快 7 点了，今天完成了 ',
             link(doneToday, { kind: 'tasks-done-by', member: me.account, from: todayKey, to: todayKey }),
             ' 个任务；整理一下，记得把明天的待办填上。',
-          ];
+          ] };
         }
         return null;
       };
@@ -8314,11 +8316,20 @@ window.__ModuleLoader__.load({
         // 高层管理看团队口径，其他成员看个人口径（都在同一个气泡里）。
         const view = data ? buildBriefView(data) : null;
         const mood = briefMood !== null && data ? MOOD_LINES[briefMood] || MOOD_LINES[0] : null;
-        const face = teamBrief.error ? 'confused' : mood ? mood.face : view ? view.face : 'thinking';
         const pokeAssistant = () => {
           setBriefMood((current) => nextMoodIndex(current));
         };
-        const reminder = buildTimeReminder(data, false);
+        const reminderInfo = buildTimeReminder(data, false);
+        const reminder = reminderInfo ? reminderInfo.lines : null;
+        const face = teamBrief.error
+          ? 'confused'
+          : mood
+            ? mood.face
+            : reminderInfo
+              ? reminderInfo.face
+              : view
+                ? view.face
+                : 'thinking';
         const renderSegments = (line, keyPrefix) =>
           Array.isArray(line)
             ? line.map((segment, segIndex) => {
@@ -14028,14 +14039,14 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-ai-inline-link.zt-ai-tone-alert{color:var(--td-error-color)}
 .zt-ai-inline-link.zt-ai-tone-alert:hover{color:var(--td-error-color);text-decoration:underline}
 .zt-ai-inline-link:focus-visible{outline:2px solid var(--td-brand-color-focus);outline-offset:1px;border-radius:3px}
-.zt-ai-face{flex:0 0 auto;width:140px;display:flex;justify-content:flex-end;align-items:flex-end;cursor:pointer;border-radius:16px;transition:transform .18s ease,filter .18s ease}
+.zt-ai-face{flex:0 0 auto;width:150px;height:150px;display:flex;justify-content:center;align-items:flex-end;cursor:pointer;border-radius:16px;transition:transform .18s ease,filter .18s ease}
 .zt-ai-face:hover{transform:translateY(-2px);filter:brightness(1.03)}
 .zt-ai-face:active{transform:translateY(0) scale(.985)}
 .zt-ai-face:focus-visible{outline:2px solid var(--td-brand-color-focus);outline-offset:2px}
 .zt-ai-reminder{display:flex;align-items:flex-start;gap:7px;margin:2px 0 10px;padding:9px 12px;border-radius:12px;background:var(--td-brand-color-light);border:1px solid color-mix(in srgb,var(--td-brand-color) 24%,transparent);font-size:13.5px;line-height:1.7;color:var(--td-text-color-primary)}
 .zt-ai-reminder svg{flex:0 0 auto;margin-top:4px;color:var(--td-text-color-brand)}
 .zt-ai-reminder-text{min-width:0}
-.zt-ai-face-img{display:block;width:100%;height:auto;user-select:none;-webkit-user-drag:none}
+.zt-ai-face-img{display:block;width:100%;height:100%;max-height:150px;object-fit:contain;object-position:bottom center;user-select:none;-webkit-user-drag:none}
 /* 两张柱状图：纯 CSS，避免引入图表库 */
 .zt-ai-charts{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
 .zt-burn-wrap{display:flex;flex-direction:column;gap:10px}
@@ -14077,7 +14088,7 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-ai-bar-num{font-size:10px;line-height:1;color:var(--td-text-color-secondary);font-variant-numeric:tabular-nums}
 .zt-ai-group-label{max-width:84px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--td-text-color-secondary)}
 .zt-ai-chart-empty{margin:26px 0;text-align:center;font-size:12px;color:var(--td-text-color-placeholder)}
-@media (max-width:900px){.zt-ai-face{width:104px}.zt-ai-hero{gap:10px}.zt-ai-bubble{padding:12px 14px}}
+@media (max-width:900px){.zt-ai-face{width:112px;height:112px}.zt-ai-face-img{max-height:112px}.zt-ai-hero{gap:10px}.zt-ai-bubble{padding:12px 14px}}
 .zt-dash-card{position:relative;border:1px solid var(--td-component-stroke);border-radius:16px;background:var(--td-bg-color-container);padding:16px 18px 16px 20px;display:flex;flex-direction:column;gap:8px;min-width:0;box-shadow:0 2px 8px rgba(0,0,0,.06);transition:box-shadow .2s,border-color .2s,transform .2s}
 .zt-dash-card:hover{box-shadow:0 6px 16px rgba(0,0,0,.12);border-color:var(--td-border-level-2-color);transform:translateY(-1px)}
 .zt-dash-card[draggable="true"]{cursor:grab;user-select:none}
