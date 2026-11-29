@@ -2,17 +2,19 @@
 // Plain JavaScript (no JSX): React comes from the module table.
 
 window.__ModuleLoader__.load({
-  id: 'dsh-zentao-workbench',
+  id: '@local/dsh-zentao',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION = 'v0.2.17';
+    const PLUGIN_VERSION = 'v0.2.19';
     const HEADERS = { 'x-zentao-client': '1' };
     const LAYOUT_KEY = 'dsh-zentao-layout-v1';
-    const LEFT_MIN_WIDTH = 360;
+    const LAYOUT_VERSION = 2;
+    const LEFT_MIN_WIDTH = 260;
+    const LEFT_DEFAULT_WIDTH = 300;
     const CONTEXT_LABEL = { project: '项目', execution: '迭代', story: '需求', bug: 'BUG' };
 
     // Batch task creation: one pasted line per task. Iteration matching is
@@ -284,23 +286,34 @@ window.__ModuleLoader__.load({
     }
 
     function loadLayout() {
-      const fallback = { leftOpen: true, rightOpen: true, leftW: LEFT_MIN_WIDTH, rightW: 420 };
+      const fallback = { leftOpen: true, rightOpen: true, leftW: LEFT_DEFAULT_WIDTH, rightW: 420, leftAutoFolded: false };
       const viewport = typeof window !== 'undefined' ? window.innerWidth || 1280 : 1280;
       // Leave at least a usable dashboard/calendar column in the current viewport.
       const MIN_MIDDLE = 680;
       const budget = Math.max(560, viewport - MIN_MIDDLE);
       try {
         const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) || 'null');
+        // A layout persisted before v2 carries the old 340px default; start those
+        // from the new default width while keeping the user's open/closed choice.
+        const widthsTrusted = saved && Number(saved.v) >= LAYOUT_VERSION;
         if (!saved) {
           return {
             leftOpen: true,
             rightOpen: true,
-            leftW: Math.min(fallback.leftW, Math.max(LEFT_MIN_WIDTH, budget - 380)),
+            leftW: LEFT_DEFAULT_WIDTH,
             rightW: Math.min(fallback.rightW, Math.max(280, budget - 300)),
           };
         }
-        let leftW = clamp(Number(saved.leftW) || fallback.leftW, LEFT_MIN_WIDTH, 560);
-        let rightW = clamp(Number(saved.rightW) || fallback.rightW, 280, 640);
+        let leftW = clamp(
+          widthsTrusted && Number(saved.leftW) ? Number(saved.leftW) : fallback.leftW,
+          LEFT_MIN_WIDTH,
+          560,
+        );
+        let rightW = clamp(
+          widthsTrusted && Number(saved.rightW) ? Number(saved.rightW) : fallback.rightW,
+          260,
+          640,
+        );
         if (leftW + rightW > budget) {
           const over = leftW + rightW - budget;
           rightW = Math.max(260, rightW - over);
@@ -311,6 +324,9 @@ window.__ModuleLoader__.load({
           rightOpen: saved.rightOpen !== false,
           leftW,
           rightW,
+          // Kept so fit() can re-open a tree that only folded because of a narrow
+          // window, using the real pane width instead of guessing from the viewport.
+          leftAutoFolded: saved.leftAutoFolded === true && saved.leftOpen === false,
         };
       } catch (error) {
         return fallback;
@@ -322,6 +338,37 @@ window.__ModuleLoader__.load({
       { value: 'dashboard', label: '仪表盘' },
       { value: 'list', label: '项目' },
       { value: 'team', label: '任务' },
+      { value: 'iterations', label: '迭代' },
+      { value: 'stories', label: '需求' },
+    ];
+
+
+
+    const REQ_STAGE_OPTIONS = [
+      { value: 'wait', label: '未开始' },
+      { value: 'planning', label: '计划中' },
+      { value: 'planned', label: '已计划' },
+      { value: 'projected', label: '已立项' },
+      { value: 'designing', label: '设计中' },
+      { value: 'designed', label: '已设计' },
+      { value: 'developing', label: '研发中' },
+      { value: 'developed', label: '研发完毕' },
+      { value: 'testing', label: '测试中' },
+      { value: 'tested', label: '测试完毕' },
+      { value: 'verified', label: '已验证' },
+      { value: 'released', label: '已发布' },
+      { value: 'closed', label: '已关闭' },
+    ];
+    const REQ_STATUS_OPTIONS = [
+      { value: 'active', label: '已激活' },
+      { value: 'closed', label: '已关闭' },
+    ];
+    const EXEC_STATUS_TEXT = { wait: '未开始', doing: '进行中', suspended: '已挂起', closed: '已关闭' };
+    const EXEC_STATUS_OPTIONS = [
+      { value: 'wait', label: '未开始' },
+      { value: 'doing', label: '进行中' },
+      { value: 'suspended', label: '已挂起' },
+      { value: 'closed', label: '已关闭' },
     ];
 
     function loadDefaultView() {
@@ -347,6 +394,17 @@ window.__ModuleLoader__.load({
     const COL_ORDER_KEY = 'dsh-zentao-col-order-v1';
     const CAL_TASK_ORDER_KEY = 'dsh-zentao-calendar-task-order-v1';
     const CAL_DAY_TIMES_KEY = 'dsh-zentao-calendar-task-times-v1';
+    const DASH_CARD_ORDER_KEY = 'dsh-zentao-dashboard-card-order-v1';
+    const DASH_LIST_ORDER_KEY = 'dsh-zentao-dashboard-list-order-v1';
+    const DASH_PANEL_ORDER_KEY = 'dsh-zentao-dashboard-panel-order-v1';
+    const DASH_CARD_DEFAULTS = ['story', 'bug', 'task'];
+    const DASH_LIST_DEFAULTS = ['story', 'bug', 'task'];
+    const DASH_PANEL_DEFAULTS = ['quickAdd', 'calendar'];
+    const normalizeDashOrder = (raw, defaults) => {
+      const values = Array.isArray(raw) ? raw.filter((value) => defaults.includes(value)) : [];
+      const unique = [...new Set(values)];
+      return unique.concat(defaults.filter((value) => !unique.includes(value)));
+    };
     const DAY_START_MIN = 8 * 60;
     const DAY_END_MIN = 24 * 60;
     const DAY_SLOT_MIN = 30;
@@ -997,6 +1055,7 @@ window.__ModuleLoader__.load({
         file: ['M14 2V8H20M14 2H15L20 7V8M14 2H4V22H20V8'],
         bug: ['M7 13H4M7 13V16C7 18.7614 9.23858 21 12 21C14.7614 21 17 18.7614 17 16V13M7 13V9H17V13M20 13H17M12 9V20M6.55 16.45L4 19V21M17.45 16.45L20 19V21M6.65 9.65L4 7V5M17.35 9.65L20 7V5M8 6C8 3.79086 9.79086 2 12 2C14.2091 2 16 3.79086 16 6H8Z'],
         'view-list': ['M3 5H21M3 12H21M3 19H21'],
+        calendar: ['M8 2.5V6.5', 'M16 2.5V6.5', 'M4.5 6.5H19.5V20.5H4.5Z', 'M4.5 10.5H19.5'],
         history: ['M2.552 13C3.0517 17.7767 7.09104 21.5 12 21.5C17.2467 21.5 21.5 17.2467 21.5 12C21.5 6.7533 17.2467 2.5 12 2.5C10.3719 2.5 8.8394 2.90957 7.5 3.63131C5.69871 4.60193 4.24661 6.13714 3.38065 8M12 7V12L14.5 14.5M2.5 3.5V8.5H7.5'],
         archive: ['M20 6.5L4 6.5M18 3L6 3M22 10V21L2 21L2 10L22 10Z'],
         bell: ['M5 8V13L3 16V19H21V16L19 13V8C19 4.13401 15.866 1 12 1C8.13401 1 5 4.13401 5 8Z', 'M8.5 19H15.5C15.5 20.933 13.933 22.5 12 22.5C10.067 22.5 8.5 20.933 8.5 19Z'],
@@ -1368,6 +1427,25 @@ window.__ModuleLoader__.load({
       const initialReminder = todayTasksPending();
       const [view, setView] = useState(() => (initialReminder ? 'team' : loadDefaultView()));
       const [teamTasks, setTeamTasks] = useState({ loading: false, error: '', tasks: [], members: [], executions: [], loaded: false });
+      const [teamStories, setTeamStories] = useState({ loading: false, error: '', stories: [], members: [], iterations: [], loaded: false });
+      const [teamBugs, setTeamBugs] = useState({ loading: false, error: '', bugs: [], loaded: false });
+      const [bugFilters, setBugFilters] = useState({ status: '', member: '', execution: '', resolvedFrom: '', resolvedTo: '', q: '' });
+      const [bugSort, setBugSort] = useState({ key: 'resolvedDate', dir: -1 });
+      const [bugPage, setBugPage] = useState(1);
+      const [bugPageSize, setBugPageSize] = useState(20);
+      const [reqFilters, setReqFilters] = useState({ execution: '', member: '', status: '', stage: '', q: '', closedFrom: '', closedTo: '' });
+      const [reqPage, setReqPage] = useState(1);
+      const [reqPageSize, setReqPageSize] = useState(20);
+      const [reqSort, setReqSort] = useState({ key: 'id', dir: 1 });
+      const [reqSelected, setReqSelected] = useState([]);
+      const [reqBulkBusy, setReqBulkBusy] = useState(false);
+      const [reqCell, setReqCell] = useState(null);
+      const [teamIterations, setTeamIterations] = useState({ loading: false, error: '', iterations: [], loaded: false });
+      const [iterFilters, setIterFilters] = useState({ project: '', status: '', delayed: '', q: '' });
+      const [iterPage, setIterPage] = useState(1);
+      const [iterPageSize, setIterPageSize] = useState(20);
+      const [iterSort, setIterSort] = useState({ key: 'priority', dir: 1 });
+      const [iterSelected, setIterSelected] = useState([]);
       const [teamFilters, setTeamFilters] = useState(() =>
         initialReminder
           ? { member: '', execution: '', status: '__todo__', start: '', end: '', q: '' }
@@ -1454,9 +1532,18 @@ window.__ModuleLoader__.load({
       const dashboardBusyRef = useRef(false);
       const dashboardSeqRef = useRef(0);
       const dashboardFreshAtRef = useRef(0);
+      const briefBusyRef = useRef(false);
+      const briefPokedRef = useRef(false);
+      // 从别的视图跳进任务列表时记下来源，点「返回」就回到那一页。
+      const jumpReturnRef = useRef('');
+      const briefSeqRef = useRef(0);
       const teamBusyRef = useRef(false);
       const teamPendingRef = useRef(null);
       const teamSeqRef = useRef(0);
+      const reqBusyRef = useRef(false);
+      const reqSeqRef = useRef(0);
+      const iterBusyRef = useRef(false);
+      const iterSeqRef = useRef(0);
       const teamFreshAtRef = useRef(0);
       const [teamColWidths, setTeamColWidths] = useState(() => {
         try {
@@ -1472,6 +1559,29 @@ window.__ModuleLoader__.load({
         }
       });
       const [pinned, setPinned] = useState(loadPinned);
+      const [dashCardOrder, setDashCardOrder] = useState(() => {
+        try {
+          return normalizeDashOrder(JSON.parse(localStorage.getItem(DASH_CARD_ORDER_KEY) || 'null'), DASH_CARD_DEFAULTS);
+        } catch (error) {
+          return DASH_CARD_DEFAULTS.slice();
+        }
+      });
+      const [dashListOrder, setDashListOrder] = useState(() => {
+        try {
+          return normalizeDashOrder(JSON.parse(localStorage.getItem(DASH_LIST_ORDER_KEY) || 'null'), DASH_LIST_DEFAULTS);
+        } catch (error) {
+          return DASH_LIST_DEFAULTS.slice();
+        }
+      });
+      const [dashPanelOrder, setDashPanelOrder] = useState(() => {
+        try {
+          return normalizeDashOrder(JSON.parse(localStorage.getItem(DASH_PANEL_ORDER_KEY) || 'null'), DASH_PANEL_DEFAULTS);
+        } catch (error) {
+          return DASH_PANEL_DEFAULTS.slice();
+        }
+      });
+      const [dashDrag, setDashDrag] = useState(null);
+      const [dashDrop, setDashDrop] = useState(null);
       const [dashboard, setDashboard] = useState(() => {
         try {
           const cached = JSON.parse(localStorage.getItem('dsh-zentao-dashboard-v1') || 'null');
@@ -1481,6 +1591,41 @@ window.__ModuleLoader__.load({
         }
         return { loading: false, error: '', data: null };
       });
+      // 点助手形象时切到「情绪价值」话术；null 表示正常展示团队数据。
+      const [briefMood, setBriefMood] = useState(null);
+      const [teamBrief, setTeamBrief] = useState(() => {
+        try {
+          const cached = JSON.parse(localStorage.getItem('dsh-zentao-team-brief-v1') || 'null');
+          if (cached && typeof cached === 'object' && typeof cached.isTop === 'boolean') {
+            return { loading: false, error: '', data: cached };
+          }
+        } catch (error) {
+          /* ignore a broken cache */
+        }
+        return { loading: false, error: '', data: null };
+      });
+      const [burnRange, setBurnRange] = useState(() => {
+        const now = new Date();
+        const iso = (date) =>
+          date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
+        const mondayOffset = (now.getDay() + 6) % 7;
+        const thisMonday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - mondayOffset);
+        const lastMonday = new Date(thisMonday.getFullYear(), thisMonday.getMonth(), thisMonday.getDate() - 7);
+        const lastSunday = new Date(thisMonday.getFullYear(), thisMonday.getMonth(), thisMonday.getDate() - 1);
+        return {
+          mode: 'last',
+          from: iso(lastMonday),
+          to: iso(lastSunday),
+          lastFrom: iso(lastMonday),
+          lastTo: iso(lastSunday),
+          thisFrom: iso(thisMonday),
+          thisTo: iso(now),
+          data: null,
+          loading: false,
+          error: '',
+        };
+      });
+      const burnBusyRef = useRef(false);
       const [calendarMonth, setCalendarMonth] = useState(() => {
         const now = new Date();
         return { year: now.getFullYear(), month: now.getMonth() + 1 };
@@ -1593,6 +1738,91 @@ window.__ModuleLoader__.load({
           /* ignore */
         }
       }, [calendarTaskOrder]);
+
+      useEffect(() => {
+        try {
+          localStorage.setItem(DASH_CARD_ORDER_KEY, JSON.stringify(dashCardOrder));
+        } catch (error) {
+          /* ignore */
+        }
+      }, [dashCardOrder]);
+
+      useEffect(() => {
+        try {
+          localStorage.setItem(DASH_LIST_ORDER_KEY, JSON.stringify(dashListOrder));
+        } catch (error) {
+          /* ignore */
+        }
+      }, [dashListOrder]);
+
+      useEffect(() => {
+        try {
+          localStorage.setItem(DASH_PANEL_ORDER_KEY, JSON.stringify(dashPanelOrder));
+        } catch (error) {
+          /* ignore */
+        }
+      }, [dashPanelOrder]);
+
+      const reorderDashKeys = (keys, from, to, after) => {
+        if (!from || !to || from === to) return keys;
+        const next = keys.filter((key) => key !== from);
+        const targetIndex = next.indexOf(to);
+        if (targetIndex < 0) return keys;
+        next.splice(targetIndex + (after ? 1 : 0), 0, from);
+        return next;
+      };
+      const beginDashDrag = (group, key) => (event) => {
+        event.stopPropagation();
+        if (event.dataTransfer) {
+          event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData('text/plain', key);
+        }
+        setDashDrag({ group, key });
+        setDashDrop(null);
+      };
+      const dashAfter = (event) => {
+        const rect = event.currentTarget.getBoundingClientRect();
+        const parent = event.currentTarget.parentElement;
+        const columns = parent ? getComputedStyle(parent).gridTemplateColumns.split(/\s+/).filter(Boolean).length : 1;
+        return columns > 1 ? event.clientX > rect.left + rect.width / 2 : event.clientY > rect.top + rect.height / 2;
+      };
+      const dragOverDash = (group, key) => (event) => {
+        if (!dashDrag || dashDrag.group !== group) return;
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+        const after = dashAfter(event);
+        setDashDrop((prev) =>
+          prev && prev.group === group && prev.key === key && prev.after === after ? prev : { group, key, after },
+        );
+      };
+      const dropDash = (group, key) => (event) => {
+        if (!dashDrag || dashDrag.group !== group) return;
+        event.preventDefault();
+        const after = dashAfter(event);
+        setDashCardOrder((prev) => (group === 'cards' ? reorderDashKeys(prev, dashDrag.key, key, after) : prev));
+        setDashListOrder((prev) => (group === 'lists' ? reorderDashKeys(prev, dashDrag.key, key, after) : prev));
+        setDashPanelOrder((prev) => (group === 'panels' ? reorderDashKeys(prev, dashDrag.key, key, after) : prev));
+        setDashDrag(null);
+        setDashDrop(null);
+      };
+      const endDashDrag = () => {
+        setDashDrag(null);
+        setDashDrop(null);
+      };
+      const dashDropClass = (group, key) =>
+        dashDrop && dashDrop.group === group && dashDrop.key === key ? ' zt-dash-drop-target' : '';
+      const dashPanelHandle = (key) =>
+        h(
+          'span',
+          {
+            className: 'zt-dash-panel-handle',
+            draggable: true,
+            title: '拖动调整卡片位置',
+            onDragStart: beginDashDrag('panels', key),
+            onDragEnd: endDashDrag,
+          },
+          h('span', { className: 'zt-dash-grip', 'aria-hidden': true }),
+        );
 
       useEffect(() => {
         try {
@@ -1730,6 +1960,7 @@ window.__ModuleLoader__.load({
       const [dshLeftCollapsed, setDshLeftCollapsed] = useState(false);
       const [cellEditor, setCellEditor] = useState(null);
       const [calendarStatusMenu, setCalendarStatusMenu] = useState(null);
+      const [calendarTaskMenu, setCalendarTaskMenu] = useState(null);
       const [statusMenu, setStatusMenu] = useState(null);
       const [actionError, setActionError] = useState('');
       const [chatMode, setChatMode] = useState(null);
@@ -1740,12 +1971,16 @@ window.__ModuleLoader__.load({
       const [historyOpen, setHistoryOpen] = useState(false);
       const [showArchived, setShowArchived] = useState(false);
       const [assignMenuOpen, setAssignMenuOpen] = useState(false);
+      const assignMenuRef = useRef(null);
+      const assignBellRef = useRef(null);
       const [assignEvents, setAssignEvents] = useState({ unread: 0, events: [], updatedAt: 0, disabled: false });
       const [assignToast, setAssignToast] = useState(null);
       const [copiedMsgId, setCopiedMsgId] = useState('');
       const [docBusy, setDocBusy] = useState(false);
       const [pendingImages, setPendingImages] = useState([]);
       const [updateState, setUpdateState] = useState({ checking: false, text: '', tone: '', available: '' });
+      const updatePopRef = useRef(null);
+      const updateBtnRef = useRef(null);
       const [modelInfo, setModelInfo] = useState({ models: [], current: '' });
       const [listMenu, setListMenu] = useState(null);
       const [itemModal, setItemModal] = useState(null);
@@ -1865,12 +2100,14 @@ window.__ModuleLoader__.load({
       const scrollRef = useRef(null);
       const busyRef = useRef(false);
       const rootRef = useRef(null);
+      const fittedWidthRef = useRef(0);
+      const leftFoldSuppressedRef = useRef(false);
       const flowStartRef = useRef(null);
       const flowActiveRef = useRef(false);
       const pendingEditRef = useRef(null);
 
       useEffect(() => {
-        localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
+        localStorage.setItem(LAYOUT_KEY, JSON.stringify(Object.assign({ v: LAYOUT_VERSION }, layout)));
       }, [layout]);
 
       useEffect(() => {
@@ -1910,14 +2147,23 @@ window.__ModuleLoader__.load({
         const fit = () => {
           const el = rootRef.current;
           const width = (el && el.clientWidth) || window.innerWidth || 1200;
+          // Only a shrinking window folds the tree away; growing back (or the user
+          // re-opening it) must not be undone by the next resize tick.
+          const firstFit = fittedWidthRef.current === 0;
+          const shrinking = firstFit || width < fittedWidthRef.current;
+          fittedWidthRef.current = width;
           setLayout((prev) => {
             const avail = Math.max(480, width - 24);
             const railLeft = prev.leftOpen ? 0 : 40;
             const railRight = prev.rightOpen ? 0 : 40;
             const middleMin = 560;
+            const MIDDLE_FLOOR = 480; // 中间列表低于这个宽度就没法用，宁可把左树收起
+            const NAV_RAIL = 64; // 左侧图标导航条
+            const SPLITTERS = 16; // 左右两条拖拽分隔条
             let leftW = prev.leftOpen ? clamp(prev.leftW, LEFT_MIN_WIDTH, 560) : prev.leftW;
             let rightW = prev.rightOpen ? clamp(prev.rightW, 260, 640) : prev.rightW;
             const budget = avail - railLeft - railRight - middleMin;
+            let leftOpen = prev.leftOpen;
             if (prev.leftOpen && prev.rightOpen && leftW + rightW > budget) {
               const over = leftW + rightW - budget;
               const shrinkRight = Math.min(over, Math.max(0, rightW - 260));
@@ -1929,8 +2175,25 @@ window.__ModuleLoader__.load({
             } else if (!prev.leftOpen && prev.rightOpen && rightW > budget) {
               rightW = Math.max(260, budget);
             }
-            if (leftW === prev.leftW && rightW === prev.rightW) return prev;
-            return Object.assign({}, prev, { leftW, rightW });
+            // Even with every pane at its minimum the list column would drop under
+            // MIDDLE_FLOOR: fold the tree away so the list keeps a usable width.
+            const compactWidth = NAV_RAIL + LEFT_MIN_WIDTH + 260 + SPLITTERS + MIDDLE_FLOOR;
+            const roomyWidth = NAV_RAIL + LEFT_DEFAULT_WIDTH + 260 + SPLITTERS + MIDDLE_FLOOR;
+            if (width >= compactWidth) leftFoldSuppressedRef.current = false;
+            if (leftOpen && shrinking && !leftFoldSuppressedRef.current) {
+              const rightCol = prev.rightOpen ? rightW : 40;
+              if (width - NAV_RAIL - leftW - rightCol - SPLITTERS < MIDDLE_FLOOR) leftOpen = false;
+            } else if (!leftOpen && prev.leftAutoFolded && width >= roomyWidth) {
+              // The fold was the window's doing, not the user's: give the tree back
+              // once there is room for it at its default width again.
+              leftOpen = true;
+              leftW = Math.max(leftW, LEFT_DEFAULT_WIDTH);
+            }
+            const autoFolded = leftOpen ? false : prev.leftOpen ? true : prev.leftAutoFolded === true;
+            if (leftOpen === prev.leftOpen && leftW === prev.leftW && rightW === prev.rightW && autoFolded === prev.leftAutoFolded) {
+              return prev;
+            }
+            return Object.assign({}, prev, { leftOpen, leftW, rightW, leftAutoFolded: autoFolded });
           });
         };
         fit();
@@ -2108,13 +2371,51 @@ window.__ModuleLoader__.load({
         setAssignMenuOpen(false);
       };
 
+      useEffect(() => {
+        if (!assignMenuOpen) return undefined;
+        const onPointerDown = (event) => {
+          const target = event.target;
+          if (assignMenuRef.current && assignMenuRef.current.contains(target)) return;
+          if (assignBellRef.current && assignBellRef.current.contains(target)) return;
+          setAssignMenuOpen(false);
+        };
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape') setAssignMenuOpen(false);
+        };
+        document.addEventListener('pointerdown', onPointerDown, true);
+        document.addEventListener('keydown', onKeyDown);
+        return () => {
+          document.removeEventListener('pointerdown', onPointerDown, true);
+          document.removeEventListener('keydown', onKeyDown);
+        };
+      }, [assignMenuOpen]);
+
+      useEffect(() => {
+        if (!updateState.text) return undefined;
+        const onPointerDown = (event) => {
+          const target = event.target;
+          if (updatePopRef.current && updatePopRef.current.contains(target)) return;
+          if (updateBtnRef.current && updateBtnRef.current.contains(target)) return;
+          setUpdateState((prev) => (prev.text ? Object.assign({}, prev, { text: '', available: '' }) : prev));
+        };
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape') setUpdateState((prev) => (prev.text ? Object.assign({}, prev, { text: '', available: '' }) : prev));
+        };
+        document.addEventListener('pointerdown', onPointerDown, true);
+        document.addEventListener('keydown', onKeyDown);
+        return () => {
+          document.removeEventListener('pointerdown', onPointerDown, true);
+          document.removeEventListener('keydown', onKeyDown);
+        };
+      }, [updateState.text]);
+
       const renderAssignMenu = () => {
         const list = assignEvents.events.slice(0, 40);
         return [
           h('div', { key: 'backdrop', className: 'zt-menu-backdrop', onClick: () => setAssignMenuOpen(false) }),
           h(
             'div',
-            { key: 'menu', className: 'zt-assign-menu' },
+            { key: 'menu', className: 'zt-assign-menu', ref: assignMenuRef },
             h(
               'div',
               { className: 'zt-assign-head' },
@@ -2405,6 +2706,66 @@ window.__ModuleLoader__.load({
         }
       }, []);
 
+      // 高层管理才需要的团队概况：后端不是高层管理会直接回 isTop:false，成本极低。
+      const loadBurn = useCallback(async (from, to) => {
+        if (burnBusyRef.current) return;
+        burnBusyRef.current = true;
+        setBurnRange((prev) => Object.assign({}, prev, { loading: true, error: '' }));
+        try {
+          const res = await api('/zentao/api/burn?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to));
+          if (!res || res.ok === false) throw new Error((res && res.error) || '读取燃尽数据失败');
+          setBurnRange((prev) => Object.assign({}, prev, { loading: false, error: '', data: res }));
+        } catch (error) {
+          const message = error && error.message ? error.message : String(error);
+          setBurnRange((prev) =>
+            Object.assign({}, prev, {
+              loading: false,
+              error: /unknown endpoint|not found|404/i.test(message) ? '需要重启 DSH 后才能切换区间' : message,
+            }),
+          );
+        } finally {
+          burnBusyRef.current = false;
+        }
+      }, []);
+
+      const loadTeamBrief = useCallback(async (fresh = false) => {
+        if (briefBusyRef.current) return;
+        const seq = ++briefSeqRef.current;
+        briefBusyRef.current = true;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 30000);
+        setTeamBrief((prev) => Object.assign({}, prev, { loading: true, error: '' }));
+        try {
+          const res = await api('/zentao/api/team-brief' + (fresh ? '?fresh=1' : '?t=' + Date.now()), {
+            signal: controller.signal,
+          });
+          if (seq !== briefSeqRef.current) return;
+          if (!res || !res.ok) throw new Error((res && res.error) || '读取团队概况失败');
+          const payload = Object.assign({}, res);
+          delete payload.ok;
+          delete payload.cached;
+          setTeamBrief({ loading: false, error: '', data: payload });
+          try {
+            localStorage.setItem('dsh-zentao-team-brief-v1', JSON.stringify(payload));
+          } catch (error) {
+            /* ignore quota errors */
+          }
+        } catch (error) {
+          if (seq === briefSeqRef.current) {
+            const message = error && error.name === 'AbortError' ? '超时，请检查禅道连接' : error.message;
+            // 宿主还是旧版本（没重启）时没有这个接口，直接当作没有助理，别把报错摆到仪表盘上。
+            if (/unknown endpoint|not found|404/i.test(String(message || ''))) {
+              setTeamBrief({ loading: false, error: '', data: { isTop: false } });
+            } else {
+              setTeamBrief((prev) => Object.assign({}, prev, { loading: false, error: message }));
+            }
+          }
+        } finally {
+          clearTimeout(timer);
+          if (seq === briefSeqRef.current) briefBusyRef.current = false;
+        }
+      }, []);
+
       const loadMyTasks = useCallback(async (fresh = false) => {
         setMyTasks((prev) => Object.assign({}, prev, { loading: true, error: '' }));
         try {
@@ -2421,7 +2782,12 @@ window.__ModuleLoader__.load({
         // 进入插件就预热仪表盘和日历任务，即使用户先落在列表/全员任务页。
         if (!dashboard.data && !dashboard.loading) loadDashboard(false);
         if (!myTasks.loading && !myTasks.tasks.length) loadMyTasks(false);
-      }, [dashboard.data, dashboard.loading, myTasks.loading, myTasks.tasks.length, loadDashboard, loadMyTasks]);
+        // 每次进入都拉一次：即使本地快照还是旧的 isTop:false，也能自己纠正回来。
+        if (!briefPokedRef.current) {
+          briefPokedRef.current = true;
+          loadTeamBrief(false);
+        }
+      }, [dashboard.data, dashboard.loading, myTasks.loading, myTasks.tasks.length, loadDashboard, loadMyTasks, loadTeamBrief]);
 
       useEffect(() => {
         if (chatMode !== 'custom') return undefined;
@@ -2743,6 +3109,53 @@ window.__ModuleLoader__.load({
                 : prev,
             );
           });
+      };
+
+      const openCalendarTaskMenu = (event, task, dateKey) => {
+        if (!task) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setCellEditor(null);
+        setCalendarStatusMenu(null);
+        const width = 210;
+        const height = 248;
+        const viewportW = typeof window !== 'undefined' ? window.innerWidth || 1200 : 1200;
+        const viewportH = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
+        setCalendarTaskMenu({
+          task,
+          dateKey,
+          x: Math.min(event.clientX, Math.max(8, viewportW - width - 8)),
+          y: Math.min(event.clientY, Math.max(8, viewportH - height - 8)),
+        });
+      };
+
+      const openCalendarTaskAction = (action, event) => {
+        const menu = calendarTaskMenu;
+        if (!menu) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setCalendarTaskMenu(null);
+        const rect = { left: menu.x, top: menu.y - 6, right: menu.x + 200, bottom: menu.y };
+        const anchorEvent = {
+          clientX: menu.x,
+          clientY: menu.y,
+          preventDefault() {},
+          stopPropagation() {},
+          currentTarget: { getBoundingClientRect: () => rect },
+        };
+        if (action === 'status') {
+          openCalendarStatusMenu(anchorEvent, menu.task, menu.dateKey);
+          return;
+        }
+        const field = action === 'deadline' ? 'deadline' : action === 'assignee' ? 'assignee' : 'execution';
+        openCellEditor(
+          Object.assign({ type: 'task' }, menu.task, {
+            assignedTo: menu.task.assignedTo || '',
+            executionName: menu.task.executionName || '',
+          }),
+          field,
+          anchorEvent,
+        );
       };
 
       const applyCalendarStatus = async (option) => {
@@ -3617,6 +4030,76 @@ window.__ModuleLoader__.load({
         }
       };
 
+      const loadTeamBugs = async (fresh = false) => {
+        setTeamBugs((prev) => Object.assign({}, prev, { loading: true, error: '' }));
+        try {
+          const res = await api('/zentao/api/team-bugs' + (fresh ? '?fresh=1' : '?t=' + Date.now()));
+          if (!res || !res.ok) throw new Error((res && res.error) || '读取 BUG 失败');
+          setTeamBugs({ loading: false, error: '', bugs: res.bugs || [], loaded: true });
+        } catch (error) {
+          setTeamBugs((prev) => Object.assign({}, prev, { loading: false, error: error.message }));
+        }
+      };
+
+      const loadTeamStories = async (fresh = false) => {
+        if (reqBusyRef.current) return;
+        const seq = ++reqSeqRef.current;
+        reqBusyRef.current = true;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 20000);
+        setTeamStories((prev) => Object.assign({}, prev, { loading: true, error: '' }));
+        try {
+          const suffix = fresh ? '?fresh=1' : '?t=' + Date.now();
+          const res = await api('/zentao/api/team-stories' + suffix, { signal: controller.signal });
+          if (seq !== reqSeqRef.current) return;
+          if (!res || !res.ok) throw new Error((res && res.error) || '读取需求失败');
+          setTeamStories({
+            loading: false,
+            error: '',
+            stories: res.stories || [],
+            members: res.members || [],
+            iterations: res.iterations || [],
+            loaded: true,
+          });
+          setReqPage(1);
+          setReqSelected([]);
+        } catch (error) {
+          if (seq === reqSeqRef.current) {
+            const message = error && error.name === 'AbortError' ? '加载超时，请检查禅道连接' : error.message;
+            setTeamStories((prev) => Object.assign({}, prev, { loading: false, error: message }));
+          }
+        } finally {
+          clearTimeout(timer);
+          if (seq === reqSeqRef.current) reqBusyRef.current = false;
+        }
+      };
+
+      const loadTeamIterations = async (fresh = false) => {
+        if (iterBusyRef.current) return;
+        const seq = ++iterSeqRef.current;
+        iterBusyRef.current = true;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 30000);
+        setTeamIterations((prev) => Object.assign({}, prev, { loading: true, error: '' }));
+        try {
+          const suffix = fresh ? '?fresh=1' : '?t=' + Date.now();
+          const res = await api('/zentao/api/team-iterations' + suffix, { signal: controller.signal });
+          if (seq !== iterSeqRef.current) return;
+          if (!res || !res.ok) throw new Error((res && res.error) || '读取迭代失败');
+          setTeamIterations({ loading: false, error: '', iterations: res.iterations || [], loaded: true });
+          setIterPage(1);
+          setIterSelected([]);
+        } catch (error) {
+          if (seq === iterSeqRef.current) {
+            const message = error && error.name === 'AbortError' ? '加载超时，请检查禅道连接' : error.message;
+            setTeamIterations((prev) => Object.assign({}, prev, { loading: false, error: message }));
+          }
+        } finally {
+          clearTimeout(timer);
+          if (seq === iterSeqRef.current) iterBusyRef.current = false;
+        }
+      };
+
       const toggleTeamSelect = (id, checked) =>
         setTeamSelected((prev) => (checked ? (prev.includes(id) ? prev : prev.concat([id])) : prev.filter((value) => value !== id)));
       const toggleTeamPageSelect = (ids, checked) =>
@@ -3748,7 +4231,7 @@ window.__ModuleLoader__.load({
           ),
           h(
             'label',
-            { className: 'zt-team-bulk-date', title: '批量修改截止完成时间' },
+            { className: 'zt-team-bulk-date', title: '批量修改截止时间' },
             h('span', null, '截止时间'),
             h('input', {
               type: 'date',
@@ -3774,15 +4257,39 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         if (view === 'team' && !teamTasks.loaded && !teamTasks.loading) loadTeamTasks(true);
-      }, [view, teamTasks.loaded, teamTasks.loading, loadTeamTasks]);
+        if (view === 'stories' && !teamStories.loaded && !teamStories.loading && !teamStories.error) loadTeamStories(true);
+        if (view === 'bugs' && !teamBugs.loaded && !teamBugs.loading && !teamBugs.error) loadTeamBugs(true);
+        if (view === 'iterations' && !teamIterations.loaded && !teamIterations.loading && !teamIterations.error) loadTeamIterations(false);
+      }, [view, teamTasks.loaded, teamTasks.loading, loadTeamTasks, teamStories.loaded, teamStories.loading, teamStories.error, loadTeamStories, teamIterations.loaded, teamIterations.loading, teamIterations.error, loadTeamIterations]);
+
+      useEffect(() => {
+        if (!reqCell) return undefined;
+        const onKey = (event) => {
+          if (event.key === 'Escape') setReqCell(null);
+        };
+        document.addEventListener('keydown', onKey);
+        return () => document.removeEventListener('keydown', onKey);
+      }, [reqCell]);
 
       const switchView = (next) => {
+        jumpReturnRef.current = '';
         setView(next);
         if (next === 'dashboard') {
           loadDashboard(true);
           loadMyTasks(true);
         }
+        if (next === 'calendar') loadMyTasks(true);
         if (next === 'team') loadTeamTasks(true);
+        if (next === 'iterations') loadTeamIterations(false);
+        if (next === 'stories') loadTeamStories(true);
+        if (next === 'bugs') loadTeamBugs(true);
+      };
+
+      // 从助手跳视图：switchView 会清掉来源标记，所以跳完再写回来源。
+      const goToView = (target) => {
+        const origin = view;
+        switchView(target);
+        if (origin && origin !== target) jumpReturnRef.current = origin;
       };
 
       const refreshAll = useCallback(async () => {
@@ -3887,7 +4394,7 @@ window.__ModuleLoader__.load({
         });
       };
 
-      const selectExecution = (project, execution) => {
+      const selectExecution = (project, execution, tabKey) => {
         setSelection({
           projectId: project.id,
           projectName: project.name,
@@ -3896,7 +4403,26 @@ window.__ModuleLoader__.load({
         });
         // 在仪表盘页点击左侧迭代：直接切到该迭代的列表页
         setView('list');
+        if (tabKey) setTab(tabKey);
         loadItems(execution.id);
+      };
+
+      // 迭代视图点击迭代名称：进入项目视图，展开所属项目并落到该迭代的研发需求列表
+      const openIterationInProject = (iteration) => {
+        const executionId = Number(iteration && iteration.id) || 0;
+        if (!executionId) return;
+        const matchedProject = projects.find((item) => item.name && item.name === iteration.projectName);
+        const projectId = Number(iteration.projectId) || (matchedProject && matchedProject.id) || 0;
+        if (projectId) {
+          // 左侧项目树可能还没加载该项目的迭代，也可能处于折叠状态
+          if (!execs[projectId]) loadExecs(projectId);
+          setOpenProjects((prev) => (prev[projectId] ? prev : Object.assign({}, prev, { [projectId]: true })));
+        }
+        selectExecution(
+          { id: projectId, name: iteration.projectName || '' },
+          { id: executionId, name: iteration.name || '' },
+          'story',
+        );
       };
 
       const addContext = useCallback(async (obj) => {
@@ -4275,6 +4801,22 @@ window.__ModuleLoader__.load({
       }, [calendarStatusMenu]);
 
       useEffect(() => {
+        if (!calendarTaskMenu) return undefined;
+        const onKey = (event) => {
+          if (event.key === 'Escape') setCalendarTaskMenu(null);
+        };
+        const close = () => setCalendarTaskMenu(null);
+        window.addEventListener('keydown', onKey);
+        window.addEventListener('scroll', close, true);
+        window.addEventListener('resize', close);
+        return () => {
+          window.removeEventListener('keydown', onKey);
+          window.removeEventListener('scroll', close, true);
+          window.removeEventListener('resize', close);
+        };
+      }, [calendarTaskMenu]);
+
+      useEffect(() => {
         if (!listMenu) return undefined;
         const onKey = (event) => {
           if (event.key === 'Escape') {
@@ -4312,8 +4854,12 @@ window.__ModuleLoader__.load({
             // 中间列保底 560px：列表/仪表盘不会被拖拽挤没
             const splitters = 16; // 左右两条拖拽分隔条
             const limit = Math.max(side === 'left' ? 200 : 260, width - other - 560 - splitters);
-            if (side === 'left') return Object.assign({}, prev, { leftW: clamp(next, LEFT_MIN_WIDTH, Math.min(560, limit)) });
-            return Object.assign({}, prev, { rightW: clamp(next, 260, Math.min(640, limit)) });
+            // 上限再小也不能低于下限，否则 clamp 会把左侧压到 200px 这类更窄的宽度
+            if (side === 'left') {
+              const upper = Math.max(LEFT_MIN_WIDTH, Math.min(560, limit));
+              return Object.assign({}, prev, { leftW: clamp(next, LEFT_MIN_WIDTH, upper) });
+            }
+            return Object.assign({}, prev, { rightW: clamp(next, 260, Math.max(260, Math.min(640, limit))) });
           });
         };
         const up = () => {
@@ -4477,13 +5023,14 @@ window.__ModuleLoader__.load({
 
       const TAB_LABELS = { story: '研发需求', bug: 'BUG', task: '任务', testtask: '测试单', report: '测试报告' };
       const TEAM_COLUMNS = [
-        { key: 'id', label: 'ID', width: 7, min: 56 },
-        { key: 'title', label: '任务名称', width: 24, min: 170 },
-        { key: 'assignee', label: '指派人', width: 13, min: 112 },
-        { key: 'status', label: '状态', width: 10, min: 80 },
-        { key: 'deadline', label: '截止完成时间', width: 15, min: 104 },
-        { key: 'overdue', label: '是否延期', width: 9, min: 80 },
-        { key: 'execution', label: '所属迭代', width: 22, min: 170 },
+        { key: 'id', label: 'ID', width: 6, min: 56 },
+        { key: 'title', label: '任务名称', width: 22, min: 170 },
+        { key: 'assignee', label: '指派人', width: 12, min: 100 },
+        { key: 'status', label: '状态', width: 9, min: 74 },
+        { key: 'deadline', label: '截止时间', width: 12, min: 96 },
+        { key: 'resolvedDate', label: '解决时间', width: 11, min: 96 },
+        { key: 'overdue', label: '是否延期', width: 8, min: 70 },
+        { key: 'execution', label: '所属迭代', width: 20, min: 160 },
       ];
       const CLOSED_COLUMNS = [
         { key: 'id', label: '任务ID', width: 9, min: 66 },
@@ -5455,6 +6002,7 @@ window.__ModuleLoader__.load({
             teamFreshAtRef.current = 0;
             await loadTeamTasks(true, { tab: 'open', filters: teamFilters, sort: teamSort, page: teamPage, pageSize: teamPageSize });
           }
+          if (view === 'dashboard' || view === 'calendar') await loadMyTasks(true);
         } catch (error) {
           setCellEditor(null);
           setActionError(error.message);
@@ -5483,6 +6031,7 @@ window.__ModuleLoader__.load({
             teamFreshAtRef.current = 0;
             await loadTeamTasks(true, { tab: 'open', filters: teamFilters, sort: teamSort, page: teamPage, pageSize: teamPageSize });
           }
+          if (view === 'dashboard' || view === 'calendar') await loadMyTasks(true);
         } catch (error) {
           setCellEditor(null);
           setActionError(error.message);
@@ -5660,6 +6209,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'zt-quick-add-head' },
+            dashPanelHandle('quickAdd'),
             h('div', { className: 'zt-quick-add-title' }, '添加待办'),
             h('span', { className: 'zt-quick-add-hint' }, '支持日期、时间；多行会拆成多条'),
           ),
@@ -5908,7 +6458,7 @@ window.__ModuleLoader__.load({
                         onDragOver: (event) => overCalendarTask(event, task, key),
                         onDrop: (event) => dropCalendarTask(event, task, key),
                         onDoubleClick: (event) => event.stopPropagation(),
-                        onContextMenu: (event) => openCalendarStatusMenu(event, task, key),
+                        onContextMenu: (event) => openCalendarTaskMenu(event, task, key),
                       },
                       isInactive
                         ? h(
@@ -5942,7 +6492,7 @@ window.__ModuleLoader__.load({
                       rel: 'noreferrer noopener',
                       title: task.title + (isInactive ? '（' + (task.statusText || '') + '）' : ''),
                       draggable: !task.done,
-                      onContextMenu: (event) => openCalendarStatusMenu(event, task, key),
+                      onContextMenu: (event) => openCalendarTaskMenu(event, task, key),
                       onDragStart: task.done
                         ? undefined
                         : () => {
@@ -6184,7 +6734,7 @@ window.__ModuleLoader__.load({
               },
               onPointerDown: (event) => beginDayMove(event, block),
               onDoubleClick: (event) => event.stopPropagation(),
-              onContextMenu: (event) => openCalendarStatusMenu(event, task, selectedDate),
+              onContextMenu: (event) => openCalendarTaskMenu(event, task, selectedDate),
             },
             h(
               'span',
@@ -6450,6 +7000,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'zt-cal-head' },
+            dashPanelHandle('calendar'),
             h(
               'div',
               { className: 'zt-cal-title-wrap' },
@@ -7248,6 +7799,848 @@ window.__ModuleLoader__.load({
         );
       };
 
+      // 仪表盘顶部的「小助理」：高层管理才展示，左气泡右形象，形象跟着场景变。
+      const ASSISTANT_FACES = ['nod', 'happy', 'excited', 'sorry', 'confused', 'thinking'];
+      // 点一下助手换个说法；语料偏「情绪价值」，不重复上一次。
+      const MOOD_LINES = [
+        { face: 'nod', text: '今天能推到这一步已经很稳了，剩下的明天再说也不迟。' },
+        { face: 'happy', text: '延期的数字只是提醒排期，不代表你和团队做得不好。' },
+        { face: 'excited', text: '上个季度卡了那么久的坑，你们最后不也都填上了。' },
+        { face: 'nod', text: '先喝口水，再看一眼清单——事情没有想象中那么多。' },
+        { face: 'happy', text: '别的部门不一定看得见，但你清楚团队这周比上周更顺。' },
+        { face: 'nod', text: '忙到一直在救火的时候，你已经在替团队扛掉了最难的那部分。' },
+        { face: 'excited', text: '慢慢来比较快：一次只推一件，比同时抓五件稳。' },
+        { face: 'happy', text: '该收工就收工，饼不会因为今晚不加班就跑掉。' },
+        { face: 'nod', text: '有几个人这个月一直很拼，值得在周会上被点名夸一句。' },
+        { face: 'sorry', text: '要是有人拖了后腿，先别急着上火，问一句原因往往更快。' },
+      ];
+      const nextMoodIndex = (current) => {
+        if (MOOD_LINES.length <= 1) return 0;
+        let index = current === null || current === undefined ? Math.floor(Math.random() * MOOD_LINES.length) : current;
+        while (index === current) index = Math.floor(Math.random() * MOOD_LINES.length);
+        return index;
+      };
+      const assistantFaceUrl = (name) =>
+        '/zentao/asset/assistant/' + (ASSISTANT_FACES.indexOf(name) >= 0 ? name : 'nod') + '.webp';
+
+      const buildBriefView = (data) => {
+        const now = new Date();
+        const hour = now.getHours();
+        const week = data.week || {};
+        const day = data.day || {};
+        const me = day.me || {};
+        // 服务端按当地时间算好 mode；旧缓存没有时用本地时间兜底。
+        const fallbackMode = (() => {
+          const key = (date) =>
+            date.getFullYear() +
+            '-' +
+            String(date.getMonth() + 1).padStart(2, '0') +
+            '-' +
+            String(date.getDate()).padStart(2, '0');
+          const isWorkday = (date) => date.getDay() !== 0 && date.getDay() !== 6;
+          const first = new Date(now.getFullYear(), now.getMonth(), 1);
+          while (!isWorkday(first)) first.setDate(first.getDate() + 1);
+          const last = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+          while (!isWorkday(last)) last.setDate(last.getDate() - 1);
+          const todayKeyOfNow = key(now);
+          if (todayKeyOfNow === key(last)) return 'month';
+          if (todayKeyOfNow === key(first)) return 'last-month';
+          if (now.getDay() === 1) return 'week-last';
+          if (now.getDay() === 0) return 'week-this';
+          return 'day';
+        })();
+        const mode = data.mode || (data.weekly === true ? 'week-last' : fallbackMode);
+        const owners = (week.delayedOwners || []).filter((item) => (item.count || 0) > 0).slice(0, 3);
+        const timeGreeting = (hour < 11 ? '早上好' : hour < 13 ? '中午好' : hour < 18 ? '下午好' : '晚上好') + '！';
+        const isTop = data.isTop === true;
+        const greeting = (isTop ? '老板，' : '') + timeGreeting;
+        const lines = [];
+        const chips = [];
+        const numSeg = (value, go, tone) => ({ text: String(value || 0), go, tone: tone || '' });
+        // 「新增」按创建时间统计；视图暂无创建时间筛选，所以先做成纯文本。
+        const pushCreatedLine = (period, label) => {
+          const created = (period && period.created) || {};
+          const sCount = created.stories || 0;
+          const bCount = created.bugs || 0;
+          const tCount = created.tasks || 0;
+          if (!sCount && !bCount && !tCount) return;
+          lines.push(label + '团队新增 ' + sCount + ' 个研发需求、' + bCount + ' 个 BUG、' + tCount + ' 个任务。');
+        };
+        const pushDelayLine = () => {
+          if ((week.iterationsDelayed || 0) + (week.tasksDelayed || 0) > 0) {
+            const line = ['目前有 '];
+            line.push(
+              numSeg(week.iterationsDelayed || 0, { kind: 'iterations', delayed: 'yes' }, week.iterationsDelayed ? 'alert' : ''),
+            );
+            line.push(' 个迭代、');
+            line.push(numSeg(week.tasksDelayed || 0, { kind: 'tasks-open', status: '__overdue__' }, week.tasksDelayed ? 'alert' : ''));
+            line.push(' 个任务在延期');
+            if (owners.length) {
+              line.push('，延期任务集中在：');
+              owners.forEach((owner, index) => {
+                if (index) line.push('、');
+                line.push({
+                  text: owner.name + ' ' + owner.count + ' 个',
+                  go: owner.account ? { kind: 'tasks-open', member: owner.account, status: '__overdue__' } : undefined,
+                });
+              });
+            }
+            line.push('。');
+            lines.push(line);
+          } else {
+            lines.push('目前没有延期项，节奏很稳。');
+          }
+        };
+        // 普通成员：只有他个人的数字（不展示团队口径与图表）。
+        if (!isTop) {
+          const mine = data.personal || {};
+          const account = String(mine.account || '');
+          const yesterday = String(mine.yesterday || '');
+          const solved = mine.solvedYesterday || 0;
+          const closedStories = mine.closedStoriesYesterday || 0;
+          const closedBugs = mine.closedBugsYesterday || 0;
+          const pending = mine.pending || 0;
+          const dueToday = mine.dueToday || 0;
+          const overdue = mine.overdue || 0;
+          const doneGo = { kind: 'tasks-open', member: account, status: '__done__', from: yesterday, to: yesterday };
+          const storiesGo = { kind: 'stories-closed', member: account, from: yesterday, to: yesterday };
+          // 禅道里「解决」和「关闭」是两个状态，这里只按「由谁解决」的时间筛，不限状态。
+          const bugsGo = { kind: 'bugs', member: account, from: yesterday, to: yesterday };
+          lines.push([
+            '昨天完成了 ',
+            numSeg(solved, doneGo),
+            ' 个任务，关闭了 ',
+            numSeg(closedStories, storiesGo),
+            ' 个研发需求、',
+            numSeg(closedBugs, bugsGo),
+            ' 个 BUG。',
+          ]);
+          const todayLine = ['今天有 '];
+          todayLine.push(numSeg(pending, { kind: 'tasks-open', member: account, status: '__todo__' }, pending ? 'alert' : ''));
+          todayLine.push(' 个任务待处理');
+          if (dueToday) {
+            todayLine.push('，其中 ');
+            todayLine.push(numSeg(dueToday, { kind: 'tasks-open', member: account, status: '__today__' }, 'alert'));
+            todayLine.push(' 个今天到期');
+          }
+          if (overdue) {
+            todayLine.push('，');
+            todayLine.push(numSeg(overdue, { kind: 'tasks-open', member: account, status: '__overdue__' }, 'alert'));
+            todayLine.push(' 个已过期');
+          }
+          todayLine.push('。');
+          lines.push(todayLine);
+          chips.push(
+            { label: '我的待办', value: pending, alert: pending > 0, go: { kind: 'tasks-open', member: account, status: '__todo__' } },
+            { label: '今天到期', value: dueToday, alert: dueToday > 0, go: { kind: 'tasks-open', member: account, status: '__today__' } },
+            { label: '已过期', value: overdue, alert: overdue > 0, go: { kind: 'tasks-open', member: account, status: '__overdue__' } },
+            { label: '昨天完成任务', value: solved, go: doneGo },
+            { label: '昨天关需求', value: closedStories, go: storiesGo },
+            { label: '昨天关 BUG', value: closedBugs, go: bugsGo },
+          );
+          const personalName = String(mine.realname || account || '');
+          return {
+            greeting: personalName ? personalName + '，' + timeGreeting : timeGreeting,
+            lines,
+            chips,
+            face: overdue > 0 ? 'sorry' : solved + closedStories + closedBugs > 0 ? 'happy' : 'nod',
+            mode: 'personal',
+          };
+        }
+
+        let face = 'nod';
+
+        if (mode === 'month') {
+          const thisMonth = data.thisMonth || {};
+          const lastMonth = data.lastMonth || {};
+          lines.push([
+            '本月团队关闭了 ',
+            numSeg(thisMonth.storiesClosed, { kind: 'stories-closed', from: thisMonth.from, to: thisMonth.to }),
+            ' 个研发需求、',
+            numSeg(thisMonth.bugsClosed, { kind: 'bugs', from: thisMonth.from, to: thisMonth.to }),
+            ' 个 BUG，完成 ',
+            numSeg(thisMonth.tasksDone, { kind: 'tasks-closed', from: thisMonth.from, to: thisMonth.to }),
+            ' 个任务。',
+          ]);
+          pushCreatedLine(thisMonth, '本月');
+          lines.push([
+            '上个月（' + (lastMonth.label || '') + '）关闭了 ',
+            numSeg(lastMonth.storiesClosed, { kind: 'stories-closed', from: lastMonth.from, to: lastMonth.to }),
+            ' 个研发需求、',
+            numSeg(lastMonth.bugsClosed, { kind: 'bugs', from: lastMonth.from, to: lastMonth.to }),
+            ' 个 BUG，完成 ',
+            numSeg(lastMonth.tasksDone, { kind: 'tasks-closed', from: lastMonth.from, to: lastMonth.to }),
+            ' 个任务。',
+          ]);
+          pushCreatedLine(lastMonth, '上月');
+          pushDelayLine();
+          chips.push(
+            { label: '本月需求', value: thisMonth.storiesClosed || 0, go: { kind: 'stories-closed', from: thisMonth.from, to: thisMonth.to } },
+            { label: '本月 BUG', value: thisMonth.bugsClosed || 0, go: { kind: 'bugs', from: thisMonth.from, to: thisMonth.to } },
+            { label: '本月任务', value: thisMonth.tasksDone || 0, go: { kind: 'tasks-closed', from: thisMonth.from, to: thisMonth.to } },
+            { label: '上月需求', value: lastMonth.storiesClosed || 0, go: { kind: 'stories-closed', from: lastMonth.from, to: lastMonth.to } },
+            { label: '上月 BUG', value: lastMonth.bugsClosed || 0, go: { kind: 'bugs', from: lastMonth.from, to: lastMonth.to } },
+            { label: '上月任务', value: lastMonth.tasksDone || 0, go: { kind: 'tasks-closed', from: lastMonth.from, to: lastMonth.to } },
+          );
+          const delays = (week.iterationsDelayed || 0) + (week.tasksDelayed || 0);
+          face = delays > 0 ? 'sorry' : (thisMonth.tasksDone || 0) + (thisMonth.storiesClosed || 0) > 0 ? 'happy' : 'nod';
+        } else if (mode === 'last-month') {
+          const lastMonth = data.lastMonth || {};
+          lines.push([
+            '上月（' + (lastMonth.label || '') + '）团队关闭了 ',
+            numSeg(lastMonth.storiesClosed, { kind: 'stories-closed', from: lastMonth.from, to: lastMonth.to }),
+            ' 个研发需求、',
+            numSeg(lastMonth.bugsClosed, { kind: 'bugs', from: lastMonth.from, to: lastMonth.to }),
+            ' 个 BUG，完成 ',
+            numSeg(lastMonth.tasksDone, { kind: 'tasks-closed', from: lastMonth.from, to: lastMonth.to }),
+            ' 个任务。',
+          ]);
+          pushCreatedLine(lastMonth, '上月');
+          pushDelayLine();
+          chips.push(
+            { label: '上月需求', value: lastMonth.storiesClosed || 0, go: { kind: 'stories-closed', from: lastMonth.from, to: lastMonth.to } },
+            { label: '上月 BUG', value: lastMonth.bugsClosed || 0, go: { kind: 'bugs', from: lastMonth.from, to: lastMonth.to } },
+            { label: '上月任务', value: lastMonth.tasksDone || 0, go: { kind: 'tasks-closed', from: lastMonth.from, to: lastMonth.to } },
+            { label: '延期迭代', value: week.iterationsDelayed || 0, alert: (week.iterationsDelayed || 0) > 0, go: { kind: 'iterations', delayed: 'yes' } },
+            { label: '延期任务', value: week.tasksDelayed || 0, alert: (week.tasksDelayed || 0) > 0, go: { kind: 'tasks-open', status: '__overdue__' } },
+          );
+          const delays = (week.iterationsDelayed || 0) + (week.tasksDelayed || 0);
+          face = delays > 0 ? 'sorry' : (lastMonth.tasksDone || 0) + (lastMonth.storiesClosed || 0) > 0 ? 'happy' : 'nod';
+        } else if (mode === 'week-last' || mode === 'week-this') {
+          const period = mode === 'week-this' ? data.thisWeek || {} : week;
+          const prefix = mode === 'week-this' ? '本周团队已经关闭了 ' : '上周团队有 ';
+          if (mode === 'week-this') {
+            lines.push([
+              prefix,
+              numSeg(period.storiesClosed, { kind: 'stories-closed', from: period.from, to: period.to }),
+              ' 个研发需求、',
+              numSeg(period.bugsClosed, { kind: 'bugs', from: period.from, to: period.to }),
+              ' 个 BUG，完成 ',
+              numSeg(period.tasksDone, { kind: 'tasks-closed', from: period.from, to: period.to }),
+              ' 个任务。',
+            ]);
+          } else {
+            lines.push([
+              prefix,
+              numSeg(week.iterationsDoing, { kind: 'iterations', status: 'doing' }),
+              ' 个迭代在跑（不含「其他」「运营」），关闭了 ',
+              numSeg(week.storiesClosed, { kind: 'stories-closed', from: week.from, to: week.to }),
+              ' 个研发需求、',
+              numSeg(week.bugsClosed, { kind: 'bugs', from: week.from, to: week.to }),
+              ' 个 BUG，完成 ',
+              numSeg(week.tasksDone, { kind: 'tasks-closed', from: week.from, to: week.to }),
+              ' 个任务。',
+            ]);
+          }
+          pushCreatedLine(period, mode === 'week-this' ? '本周' : '上周');
+          pushDelayLine();
+          const label = mode === 'week-this' ? '本周' : '关闭';
+          chips.push(
+            { label: '进行中迭代', value: week.iterationsDoing || 0, go: { kind: 'iterations', status: 'doing' } },
+            { label: label + '需求', value: period.storiesClosed || 0, go: { kind: 'stories-closed', from: period.from, to: period.to } },
+            { label: label + ' BUG', value: period.bugsClosed || 0, go: { kind: 'bugs', from: period.from, to: period.to } },
+            { label: (mode === 'week-this' ? '本周任务' : '完成任务'), value: period.tasksDone || 0, go: { kind: 'tasks-closed', from: period.from, to: period.to } },
+            { label: '延期迭代', value: week.iterationsDelayed || 0, alert: (week.iterationsDelayed || 0) > 0, go: { kind: 'iterations', delayed: 'yes' } },
+            { label: '延期任务', value: week.tasksDelayed || 0, alert: (week.tasksDelayed || 0) > 0, go: { kind: 'tasks-open', status: '__overdue__' } },
+          );
+          const delays = (week.iterationsDelayed || 0) + (week.tasksDelayed || 0);
+          face = delays > 0 ? 'sorry' : mode === 'week-last' ? 'excited' : (period.tasksDone || 0) > 0 ? 'happy' : 'nod';
+        } else {
+          lines.push([
+            '昨天团队关闭了 ',
+            numSeg(day.storiesClosed, { kind: 'stories-closed', from: day.from, to: day.from }),
+            ' 个研发需求、',
+            numSeg(day.bugsClosed, { kind: 'bugs', from: day.from, to: day.from }),
+            ' 个 BUG，完成 ',
+            numSeg(day.tasksDone, { kind: 'tasks-closed', from: day.from, to: day.from }),
+            ' 个任务。',
+          ]);
+          pushCreatedLine(day, '昨天');
+          const meLine = ['你自己昨天解决了 ' + (me.solved || 0) + ' 个任务；目前有 '];
+          meLine.push(
+            numSeg(
+              me.pending || 0,
+              { kind: 'tasks-open', member: me.account || '', status: '__todo__' },
+              me.pending ? 'alert' : '',
+            ),
+          );
+          meLine.push(' 个待办（未开始 / 进行中）');
+          if (me.pendingToday) {
+            meLine.push('，其中 ');
+            meLine.push(
+              numSeg(me.pendingToday, { kind: 'tasks-open', member: me.account || '', status: '__today__' }, 'alert'),
+            );
+            meLine.push(' 个今天到期');
+          }
+          if (me.overdue) {
+            meLine.push('，');
+            meLine.push(
+              numSeg(me.overdue, { kind: 'tasks-open', member: me.account || '', status: '__overdue__' }, 'alert'),
+            );
+            meLine.push(' 个已过期');
+          }
+          meLine.push('。');
+          lines.push(meLine);
+          const members = Array.isArray(day.members) ? day.members.filter((item) => item.count > 0) : [];
+          if (members.length) {
+            const memberLine = ['昨天各成员完成的任务：'];
+            members.forEach((member, index) => {
+              if (index) memberLine.push('、');
+              memberLine.push({
+                text: member.name + ' ' + member.count + ' 个',
+                go: member.account ? { kind: 'tasks-done-by', member: member.account, from: day.from } : undefined,
+              });
+            });
+            memberLine.push('。');
+            lines.push(memberLine);
+          }
+          chips.push(
+            { label: '昨天需求', value: day.storiesClosed || 0, go: { kind: 'stories-closed', from: day.from, to: day.from } },
+            { label: '昨天 BUG', value: day.bugsClosed || 0, go: { kind: 'bugs', from: day.from, to: day.from } },
+            { label: '昨天任务', value: day.tasksDone || 0, go: { kind: 'tasks-closed', from: day.from, to: day.from } },
+            { label: '我的待办', value: me.pending || 0, go: { kind: 'tasks-open', member: me.account || '', status: '__todo__' } },
+            { label: '我的过期', value: me.overdue || 0, alert: (me.overdue || 0) > 0, go: { kind: 'tasks-open', member: me.account || '', status: '__overdue__' } },
+          );
+          if (me.overdue) face = 'sorry';
+          else if ((day.tasksDone || 0) + (day.storiesClosed || 0) + (day.bugsClosed || 0) > 0) face = 'happy';
+          else face = 'nod';
+        }
+        return { greeting, lines, chips, face, mode };
+      };
+
+      const renderBriefChart = (title, hint, groups, kind) => {
+        const series = [
+          { key: 'stories', label: '研发需求', className: 'zt-ai-bar-story' },
+          { key: 'bugs', label: 'BUG', className: 'zt-ai-bar-bug' },
+          { key: 'tasks', label: '任务', className: 'zt-ai-bar-task' },
+        ];
+        const max = Math.max(
+          1,
+          ...groups.reduce((all, group) => all.concat(series.map((item) => Number(group[item.key]) || 0)), []),
+        );
+        return h(
+          'section',
+          { className: 'zt-ai-chart' },
+          h(
+            'div',
+            { className: 'zt-ai-chart-head' },
+            h(
+              'div',
+              null,
+              h('h4', { className: 'zt-ai-chart-title' }, title),
+              h('span', { className: 'zt-ai-chart-hint' }, hint),
+            ),
+            h(
+              'div',
+              { className: 'zt-ai-legend' },
+              series.map((item) =>
+                h(
+                  'span',
+                  { className: 'zt-ai-legend-item', key: item.key },
+                  h('i', { className: 'zt-ai-legend-dot ' + item.className }),
+                  item.label,
+                ),
+              ),
+            ),
+          ),
+          groups.length
+            ? h(
+                'div',
+                { className: 'zt-ai-bars' },
+                groups.map((group, index) =>
+                  h(
+                    'div',
+                    {
+                      className: 'zt-ai-group',
+                      key: 'group-' + index,
+                      title: (group.label || group.name || '') + (group.projectName ? '（' + group.projectName + '）' : ''),
+                    },
+                    h(
+                      'div',
+                      { className: 'zt-ai-group-bars' },
+                      series.map((item) => {
+                        const value = Number(group[item.key]) || 0;
+                        return h(
+                          'div',
+                          { className: 'zt-ai-bar-slot', key: item.key, title: item.label + ' ' + value },
+                          value ? h('span', { className: 'zt-ai-bar-num' }, String(value)) : null,
+                          h('div', {
+                            className: 'zt-ai-bar ' + item.className + (value ? '' : ' zt-ai-bar-empty'),
+                            style: { height: Math.max(2, Math.round((value / max) * 100)) + '%' },
+                          }),
+                        );
+                      }),
+                    ),
+                    h('span', { className: 'zt-ai-group-label' }, group.label || group.name || '（未命名）'),
+                  ),
+                ),
+              )
+            : h('p', { className: 'zt-ai-chart-empty' }, kind === 'iter' ? '暂无进行中的迭代' : '暂无未完成事项'),
+        );
+      };
+
+      // 助手卡片上的数字：跳到对应视图，并带上对应的筛选条件
+      const jumpFromBrief = (go) => {
+        if (!go) return;
+        if (go.kind === 'stories-closed') {
+          const from = go.from || '';
+          const to = go.to || from;
+          setReqFilters({ execution: '', member: go.member || '', status: 'closed', stage: '', q: '', closedFrom: from, closedTo: to });
+          setReqPage(1);
+          setReqSelected([]);
+          goToView('stories');
+          return;
+        }
+        if (go.kind === 'tasks-closed') {
+          // 完成任务 = 状态「已完成」+ 解决时间在区间内（不是「已关闭」）。
+          const from = go.from || '';
+          const to = go.to || from;
+          const next = { member: '', execution: '', status: '__done__', start: from, end: to, q: '' };
+          const sort = { key: 'resolvedDate', dir: -1 };
+          if (view !== 'team') jumpReturnRef.current = view;
+          setTeamFilters(next);
+          setTeamTab('open');
+          setTeamPage(1);
+          setTeamSort(sort);
+          loadTeamTasks(false, { tab: 'open', filters: next, page: 1, sort, pageSize: teamPageSize });
+          // 直接切视图：switchView('team') 会用旧的（空）筛选再拉一次，把这次结果覆盖掉
+          setView('team');
+          return;
+        }
+        if (go.kind === 'tasks-done-by') {
+          const from = go.from || '';
+          const to = go.to || from;
+          const next = { member: go.member || '', execution: '', status: '__done__', start: from, end: to, q: '' };
+          const sort = { key: 'resolvedDate', dir: -1 };
+          if (view !== 'team') jumpReturnRef.current = view;
+          setTeamFilters(next);
+          setTeamTab('open');
+          setTeamPage(1);
+          setTeamSort(sort);
+          loadTeamTasks(false, { tab: 'open', filters: next, page: 1, sort, pageSize: teamPageSize });
+          setView('team');
+          return;
+        }
+        if (go.kind === 'tasks-open') {
+          const next = { member: go.member || '', execution: '', status: go.status || '', start: '', end: '', q: '' };
+          if (view !== 'team') jumpReturnRef.current = view;
+          setTeamFilters(next);
+          setTeamTab('open');
+          setTeamPage(1);
+          loadTeamTasks(false, { tab: 'open', filters: next, page: 1, sort: teamSort, pageSize: teamPageSize });
+          setView('team');
+          return;
+        }
+        if (go.kind === 'bugs') {
+          const from = go.from || '';
+          setBugFilters({
+            status: go.status || '',
+            member: go.member || '',
+            execution: '',
+            resolvedFrom: from,
+            resolvedTo: go.to || from,
+            q: '',
+          });
+          setBugPage(1);
+          goToView('bugs');
+          return;
+        }
+        if (go.kind === 'stories-open') {
+          setReqFilters({
+            execution: '',
+            member: go.member || '',
+            status: 'open',
+            stage: '',
+            q: '',
+            closedFrom: '',
+            closedTo: '',
+          });
+          setReqPage(1);
+          setReqSelected([]);
+          goToView('stories');
+          return;
+        }
+        if (go.kind === 'iterations') {
+          setIterFilters({ project: '', status: go.status || '', delayed: go.delayed || '', q: '' });
+          goToView('iterations');
+        }
+      };
+
+      // 按上下班时间点给当前登录人的提醒（工作日 11:30 / 13:30 / 18:30 前后）。
+      const buildTimeReminder = (data, moodOn) => {
+        if (moodOn || !data) return null;
+        const now = new Date();
+        const weekday = now.getDay();
+        if (weekday === 0 || weekday === 6) return null;
+        const minutes = now.getHours() * 60 + now.getMinutes();
+        const me = data.isTop ? (data.day && data.day.me) || {} : data.personal || {};
+        const todayKey = (() => {
+          const key = (value) => String(value).padStart(2, '0');
+          return now.getFullYear() + '-' + key(now.getMonth() + 1) + '-' + key(now.getDate());
+        })();
+        const doneToday = me.solvedToday || 0;
+        const link = (value, go) => ({ text: String(value || 0), go });
+        if (minutes >= 11 * 60 + 30 && minutes < 12 * 60) {
+          return [
+            '快 12 点了，今天你已经完成 ',
+            link(doneToday, { kind: 'tasks-done-by', member: me.account, from: todayKey, to: todayKey }),
+            ' 个任务，先吃饭休息一下吧。',
+          ];
+        }
+        if (minutes >= 13 * 60 + 30 && minutes <= 14 * 60 + 10) {
+          return [
+            '下午还有 ',
+            link(me.pending, { kind: 'tasks-open', member: me.account, status: '__todo__' }),
+            ' 个任务、',
+            link(me.openBugs, { kind: 'bugs', member: me.account, status: 'active' }),
+            ' 个 BUG、',
+            link(me.openStories, { kind: 'stories-open', member: me.account }),
+            ' 个需求没完成，加油。',
+          ];
+        }
+        if (minutes >= 18 * 60 + 30 && minutes < 19 * 60) {
+          return [
+            '快 7 点了，今天完成了 ',
+            link(doneToday, { kind: 'tasks-done-by', member: me.account, from: todayKey, to: todayKey }),
+            ' 个任务；整理一下，记得把明天的待办填上。',
+          ];
+        }
+        return null;
+      };
+
+      const renderAssistantHero = () => {
+        const data = teamBrief.data;
+        if (!data && !teamBrief.loading && !teamBrief.error) return null;
+        // 高层管理看团队口径，其他成员看个人口径（都在同一个气泡里）。
+        const view = data ? buildBriefView(data) : null;
+        const mood = briefMood !== null && data ? MOOD_LINES[briefMood] || MOOD_LINES[0] : null;
+        const face = teamBrief.error ? 'confused' : mood ? mood.face : view ? view.face : 'thinking';
+        const pokeAssistant = () => {
+          setBriefMood((current) => nextMoodIndex(current));
+        };
+        const reminder = buildTimeReminder(data, false);
+        const renderSegments = (line, keyPrefix) =>
+          Array.isArray(line)
+            ? line.map((segment, segIndex) => {
+                if (typeof segment === 'string') return segment;
+                if (segment.go) {
+                  return h(
+                    'button',
+                    {
+                      className: 'zt-ai-inline-link' + (segment.tone === 'alert' ? ' zt-ai-tone-alert' : ''),
+                      key: keyPrefix + '-' + segIndex,
+                      type: 'button',
+                      title: '点击查看对应的列表',
+                      onClick: () => jumpFromBrief(segment.go),
+                    },
+                    segment.text,
+                  );
+                }
+                return h(
+                  'span',
+                  { className: segment.tone ? 'zt-ai-tone-' + segment.tone : undefined, key: keyPrefix + '-' + segIndex },
+                  segment.text,
+                );
+              })
+            : line;
+        return h(
+          'section',
+          { className: 'zt-ai-hero' },
+          h(
+            'div',
+            { className: 'zt-ai-bubbles' },
+            h(
+              'div',
+              { className: 'zt-ai-bubble' },
+              teamBrief.error
+                ? h('p', { className: 'zt-ai-bubble-line' }, '团队概况暂时没读到：' + teamBrief.error)
+                : !view
+                  ? h('p', { className: 'zt-ai-bubble-line' }, '正在汇总数据…')
+                  : [
+                      h(
+                        'div',
+                        { className: 'zt-ai-greet-row', key: 'greeting' },
+                        h('p', { className: 'zt-ai-bubble-line zt-ai-bubble-strong' }, view.greeting),
+                        h(
+                          'span',
+                          { className: 'zt-ai-mood-inline' + (mood ? ' zt-ai-mood-inline-on' : ''), title: mood ? mood.text : '' },
+                          mood ? mood.text : '',
+                        ),
+                      ),
+                      reminder
+                        ? h(
+                            'p',
+                            { className: 'zt-ai-reminder', key: 'reminder' },
+                            h(GlyphIcon, { name: 'clock', size: 14 }),
+                            h('span', { className: 'zt-ai-reminder-text' }, renderSegments(reminder, 'reminder')),
+                          )
+                        : null,
+                      ...view.lines.map((line, index) =>
+                        h(
+                          'p',
+                          { className: 'zt-ai-bubble-line', key: 'line-' + index },
+                          renderSegments(line, 'line-' + index),
+                        ),
+                      ),
+                    ],
+              view
+                ? h(
+                    'div',
+                    { className: 'zt-ai-bubble-chips' },
+                    view.chips.map((chip) =>
+                      chip.go
+                        ? h(
+                            'button',
+                            {
+                              className: 'zt-ai-chip zt-ai-chip-link',
+                              key: chip.label,
+                              type: 'button',
+                              title: '跳到' + chip.label + '的列表',
+                              onClick: () => jumpFromBrief(chip.go),
+                            },
+                            h('span', { className: 'zt-ai-chip-label' }, chip.label),
+                            h('span', { className: 'zt-ai-chip-value' + (chip.alert ? ' zt-ai-chip-alert' : '') }, String(chip.value)),
+                          )
+                        : h(
+                            'span',
+                            { className: 'zt-ai-chip', key: chip.label },
+                            h('span', { className: 'zt-ai-chip-label' }, chip.label),
+                            h('span', { className: 'zt-ai-chip-value' + (chip.alert ? ' zt-ai-chip-alert' : '') }, String(chip.value)),
+                          ),
+                    ),
+                  )
+                : null,
+            ),
+          ),
+          h(
+            'div',
+            {
+              className: 'zt-ai-face',
+              role: 'button',
+              tabIndex: 0,
+              title: '点我和小助理聊两句',
+              'aria-label': '点我和小助理聊两句',
+              onClick: pokeAssistant,
+              onKeyDown: (event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  pokeAssistant();
+                }
+              },
+            },
+            h('img', { className: 'zt-ai-face-img', src: assistantFaceUrl(face), alt: '数字探索小助理', draggable: false }),
+          ),
+        );
+      };
+
+      const renderBriefCharts = () => {
+        const data = teamBrief.data;
+        if (!data || data.isTop !== true) return null;
+        const iterations = Array.isArray(data.iterationBars) ? data.iterationBars : [];
+        const members = Array.isArray(data.memberBars) ? data.memberBars : [];
+        if (!iterations.length && !members.length) return null;
+        return h(
+          'div',
+          { className: 'zt-ai-charts' },
+          renderBriefChart('进行中迭代', '未关闭需求 / BUG / 未完成任务的分布', iterations, 'iter'),
+          renderBriefChart('团队成员', '指派给每个成员的未完成事项', members, 'member'),
+        );
+      };
+
+      const BURN_SERIES = [
+        { key: 'stories', title: '研发需求燃尽', color: 'var(--zt-ai-c-story)' },
+        { key: 'bugs', title: 'BUG 燃尽', color: 'var(--zt-ai-c-bug)' },
+        { key: 'tasks', title: '任务燃尽', color: 'var(--zt-ai-c-task)' },
+      ];
+
+      const renderBurnChart = (series, days) => {
+        const values = days.map((day) => Number(day[series.key]) || 0);
+        const peak = Math.max(1, ...values);
+        const width = 260;
+        const height = 94;
+        const padLeft = 8;
+        const padRight = 8;
+        const padTop = 10;
+        const padBottom = 20;
+        const innerWidth = width - padLeft - padRight;
+        const innerHeight = height - padTop - padBottom;
+        const stepX = values.length > 1 ? innerWidth / (values.length - 1) : 0;
+        const pointX = (index) => padLeft + stepX * index;
+        const pointY = (value) => padTop + innerHeight - (innerHeight * value) / peak;
+        const line = values.map((value, index) => pointX(index) + ',' + pointY(value)).join(' ');
+        const area =
+          padLeft + ',' + (padTop + innerHeight) + ' ' + line + ' ' + pointX(values.length - 1) + ',' + (padTop + innerHeight);
+        const ideal = [
+          pointX(0) + ',' + pointY(values[0] || 0),
+          pointX(values.length - 1) + ',' + pointY(0),
+        ].join(' ');
+        const axisIndexes = (() => {
+          const last = values.length - 1;
+          if (last <= 0) return [0];
+          if (values.length <= 8) return [0, Math.round(last / 2), last];
+          return [...new Set([0, Math.round(last / 3), Math.round((last * 2) / 3), last])];
+        })();
+        const showDots = values.length <= 14;
+        return h(
+          'svg',
+          { className: 'zt-burn-svg', viewBox: '0 0 ' + width + ' ' + height, role: 'img', 'aria-label': series.title },
+          h('polygon', { className: 'zt-burn-area', points: area, fill: series.color }),
+          h('polyline', { className: 'zt-burn-ideal', points: ideal }),
+          h('polyline', { className: 'zt-burn-line', points: line, stroke: series.color }),
+          showDots
+            ? values.map((value, index) =>
+                h('circle', {
+                  key: 'dot-' + index,
+                  className: 'zt-burn-dot',
+                  cx: pointX(index),
+                  cy: pointY(value),
+                  r: 2.4,
+                  fill: series.color,
+                }),
+              )
+            : null,
+          h('text', { className: 'zt-burn-value', x: pointX(0), y: pointY(values[0] || 0) - 6, textAnchor: 'start' }, String(values[0] || 0)),
+          h(
+            'text',
+            {
+              className: 'zt-burn-value',
+              x: pointX(values.length - 1),
+              y: pointY(values[values.length - 1] || 0) - 6,
+              textAnchor: 'end',
+            },
+            String(values[values.length - 1] || 0),
+          ),
+          axisIndexes.map((index, order) =>
+            h(
+              'text',
+              {
+                key: 'axis-' + index,
+                className: 'zt-burn-axis',
+                x: pointX(index),
+                y: height - 5,
+                textAnchor: order === 0 ? 'start' : order === axisIndexes.length - 1 ? 'end' : 'middle',
+              },
+              (days[index] && days[index].label) || '',
+            ),
+          ),
+        );
+      };
+
+      const burnPickerValue = () => {
+        const active = burnRange.mode;
+        if (active === 'custom' && burnRange.data) return burnRange.data;
+        if (active === 'last' && teamBrief.data && teamBrief.data.burnDown) return teamBrief.data.burnDown;
+        return burnRange.data;
+      };
+
+      const pickBurnRange = (mode) => {
+        if (mode === 'custom') {
+          setBurnRange((prev) => Object.assign({}, prev, { mode, data: prev.mode === 'custom' ? prev.data : null, error: '' }));
+          return;
+        }
+        const from = mode === 'this' ? burnRange.thisFrom : burnRange.lastFrom;
+        const to = mode === 'this' ? burnRange.thisTo : burnRange.lastTo;
+        setBurnRange((prev) => Object.assign({}, prev, { mode, from, to, data: null, error: '' }));
+        if (mode === 'this') loadBurn(from, to);
+      };
+
+      const setBurnDate = (side, value) => {
+        setBurnRange((prev) => {
+          const next = Object.assign({}, prev, { mode: 'custom' });
+          next[side] = value;
+          if (!next.from || !next.to || next.from > next.to) return Object.assign(next, { error: '' });
+          window.setTimeout(() => loadBurn(next.from, next.to), 0);
+          return Object.assign(next, { error: '' });
+        });
+      };
+
+      const renderBurnDown = () => {
+        const data = teamBrief.data;
+        if (!data || data.isTop !== true) return null;
+        const burn = burnPickerValue();
+        const days = burn && Array.isArray(burn.days) ? burn.days : [];
+        const rangeLabel = burn ? String(burn.from || '').slice(5) + ' ~ ' + String(burn.to || '').slice(5) : '';
+        const hint = burnRange.loading ? '正在计算…' : rangeLabel ? '每天结束时的未关闭数 · ' + rangeLabel : '每天结束时的未关闭数';
+        const chips = [
+          { key: 'last', label: '上周' },
+          { key: 'this', label: '本周' },
+          { key: 'custom', label: '自定义' },
+        ];
+        return h(
+          'div',
+          { className: 'zt-burn-wrap' },
+          h(
+            'div',
+            { className: 'zt-burn-head' },
+            h('h4', { className: 'zt-burn-title' }, '燃尽图'),
+            h(
+              'div',
+              { className: 'zt-burn-tabs' },
+              chips.map((chip) =>
+                h(
+                  'button',
+                  {
+                    key: chip.key,
+                    type: 'button',
+                    className: 'zt-chip-btn zt-burn-tab' + (burnRange.mode === chip.key ? ' zt-burn-tab-active' : ''),
+                    onClick: () => pickBurnRange(chip.key),
+                  },
+                  chip.label,
+                ),
+              ),
+            ),
+            burnRange.mode === 'custom'
+              ? h(
+                  'div',
+                  { className: 'zt-burn-dates' },
+                  h('input', {
+                    type: 'date',
+                    className: 'zt-team-input zt-burn-date',
+                    value: burnRange.from,
+                    onChange: (event) => setBurnDate('from', event.target.value),
+                  }),
+                  h('span', { className: 'zt-burn-sep' }, '—'),
+                  h('input', {
+                    type: 'date',
+                    className: 'zt-team-input zt-burn-date',
+                    value: burnRange.to,
+                    onChange: (event) => setBurnDate('to', event.target.value),
+                  }),
+                )
+              : null,
+          ),
+          burnRange.error ? h('div', { className: 'zt-dash-error' }, '燃尽图读取失败：' + burnRange.error) : null,
+          days.length
+            ? h(
+                'div',
+                { className: 'zt-burn' },
+                BURN_SERIES.map((series) =>
+                  h(
+                    'div',
+                    { className: 'zt-ai-chart zt-burn-card', key: series.key },
+                    h(
+                      'div',
+                      { className: 'zt-ai-chart-head' },
+                      h(
+                        'div',
+                        {},
+                        h('h4', { className: 'zt-ai-chart-title' }, series.title),
+                        h('p', { className: 'zt-ai-chart-hint' }, hint),
+                      ),
+                      h(
+                        'span',
+                        { className: 'zt-burn-num' },
+                        String((burn.start && burn.start[series.key]) || 0) + ' → ' + String((burn.end && burn.end[series.key]) || 0),
+                      ),
+                    ),
+                    renderBurnChart(series, days),
+                  ),
+                ),
+              )
+            : h('div', { className: 'zt-burn-empty' }, burnRange.loading ? '正在计算燃尽数据…' : '这个区间还没有数据'),
+        );
+      };
+
       const renderDashboard = () => {
         const data = dashboard.data;
         const todayKey = (() => {
@@ -7268,6 +8661,8 @@ window.__ModuleLoader__.load({
           { key: 'bug', label: '本周待完成的 BUG' },
           { key: 'task', label: '本周待完成的任务' },
         ];
+        const cardByKey = new Map(cards.map((card) => [card.key, card]));
+        const listByKey = new Map(lists.map((section) => [section.key, section]));
         return h(
           'div',
           { className: 'zt-dash-inner' },
@@ -7278,11 +8673,11 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { className: 'zt-dash-title-wrap' },
-              h('div', { className: 'zt-dash-title' }, '我的仪表盘'),
               h(
                 'div',
-                { className: 'zt-dash-sub' },
-                (range ? '本周 ' + range + ' · ' : '') + '只看指派给我的未完成事项',
+                { className: 'zt-dash-title' },
+                '我的仪表盘',
+                range ? h('span', { className: 'zt-dash-range' }, '（本周 ' + range + '）') : null,
               ),
             ),
             h(
@@ -7296,43 +8691,80 @@ window.__ModuleLoader__.load({
                 onClick: () => {
                   loadDashboard(true);
                   loadMyTasks(true);
+                  loadTeamBrief(true);
+                  if (burnRange.mode !== 'last') loadBurn(burnRange.from, burnRange.to);
                 },
               },
               h(GlyphIcon, { name: 'refresh', size: 16 }),
             ),
           ),
+          renderAssistantHero(),
+          renderBriefCharts(),
+          renderBurnDown(),
           dashboard.error ? h('div', { className: 'zt-dash-error' }, '加载失败：' + dashboard.error) : null,
           !data && dashboard.loading ? h('div', { className: 'zt-dash-loading' }, '正在统计本周待办…') : null,
           data
             ? h(
                 'div',
                 { className: 'zt-dash-cards' },
-                cards.map((card) =>
-                  h(
+                dashCardOrder.map((key) => {
+                  const card = cardByKey.get(key);
+                  if (!card) return null;
+                  return h(
                     'div',
-                    { key: card.key, className: 'zt-dash-card zt-dash-card-' + card.key },
+                    {
+                      key: card.key,
+                      draggable: true,
+                      title: '拖动调整卡片位置',
+                      onDragStart: beginDashDrag('cards', card.key),
+                      onDragOver: dragOverDash('cards', card.key),
+                      onDrop: dropDash('cards', card.key),
+                      onDragEnd: endDashDrag,
+                      className:
+                        'zt-dash-card zt-dash-card-' +
+                        card.key +
+                        (dashDrag && dashDrag.group === 'cards' && dashDrag.key === card.key ? ' zt-dash-dragging' : '') +
+                        dashDropClass('cards', card.key),
+                    },
                     h('div', { className: 'zt-dash-card-label' }, card.label),
                     overdueCount(card.key)
                       ? h('span', { className: 'zt-dash-overdue-badge' }, '延期 ' + overdueCount(card.key))
                       : null,
                     h('div', { className: 'zt-dash-card-count' }, String((data.totals && data.totals[card.key]) || 0)),
                     h('div', { className: 'zt-dash-card-meta' }, '本周待完成'),
-                  ),
-                ),
+                  );
+                }),
               )
             : null,
           data
             ? h(
                 'div',
                 { className: 'zt-dash-lists' },
-                lists.map((section) => {
+                dashListOrder.map((key) => {
+                  const section = listByKey.get(key);
+                  if (!section) return null;
                   const rows = (data.lists && data.lists[section.key]) || [];
                   return h(
                     'div',
-                    { key: section.key, className: 'zt-dash-list' },
+                    {
+                      key: section.key,
+                      draggable: true,
+                      title: '拖动调整卡片位置',
+                      onDragStart: beginDashDrag('lists', section.key),
+                      onDragEnd: endDashDrag,
+                      className:
+                        'zt-dash-list' +
+                        (dashDrag && dashDrag.group === 'lists' && dashDrag.key === section.key ? ' zt-dash-dragging' : '') +
+                        dashDropClass('lists', section.key),
+                      onDragOver: dragOverDash('lists', section.key),
+                      onDrop: dropDash('lists', section.key),
+                    },
                     h(
                       'div',
-                      { className: 'zt-dash-list-head zt-dash-list-head-' + section.key },
+                      {
+                        className: 'zt-dash-list-head zt-dash-list-head-' + section.key,
+                      },
+                      h('span', { className: 'zt-dash-grip', 'aria-hidden': true }),
                       h('span', { className: 'zt-dash-list-label' }, section.label),
                       h('span', { className: 'zt-dash-list-count' }, String(rows.length)),
                     ),
@@ -7350,6 +8782,7 @@ window.__ModuleLoader__.load({
                                 target: '_blank',
                                 rel: 'noreferrer noopener',
                                 title: '在禅道打开',
+                                draggable: false,
                               },
                               h('span', { className: 'zt-dash-row-dot zt-dash-dot-' + section.key, 'aria-hidden': true }),
                               isOverdue(item) ? h('span', { className: 'zt-dash-row-overdue' }, '延期') : null,
@@ -7372,10 +8805,48 @@ window.__ModuleLoader__.load({
                 }),
               )
             : null,
-          data ? renderQuickAdd() : null,
-          data ? renderCalendar() : null,
         );
       };
+
+      // 日历视图：添加待办 + 日历，两块面板可从仪表盘独立出来（沿用同一套拖动排序）。
+      const renderCalendarView = () => [
+        h(
+          'div',
+          { className: 'zt-dash-top' },
+          h(
+            'div',
+            { className: 'zt-dash-title-wrap' },
+            h('div', { className: 'zt-dash-title' }, '日历'),
+          ),
+          h(
+            'button',
+            {
+              className: 'zt-icon-btn' + (myTasks.loading ? ' zt-spinning' : ''),
+              type: 'button',
+              title: '刷新日历',
+              'aria-label': '刷新日历',
+              onClick: () => loadMyTasks(true),
+            },
+            h(GlyphIcon, { name: 'refresh', size: 16 }),
+          ),
+        ),
+        myTasks.error ? h('div', { className: 'zt-dash-error' }, '任务读取失败：' + myTasks.error) : null,
+        ...dashPanelOrder.map((key) =>
+          h(
+            'div',
+            {
+              key,
+              className:
+                'zt-dash-panel' +
+                (dashDrag && dashDrag.group === 'panels' && dashDrag.key === key ? ' zt-dash-dragging' : '') +
+                dashDropClass('panels', key),
+              onDragOver: dragOverDash('panels', key),
+              onDrop: dropDash('panels', key),
+            },
+            key === 'quickAdd' ? renderQuickAdd() : renderCalendar(),
+          ),
+        ),
+      ];
 
       const renderTabs = (items, active, onSelect) =>
         h(
@@ -7515,6 +8986,69 @@ window.__ModuleLoader__.load({
           }),
         );
 
+      // 任务/需求卡片上的数字会直接把「指派人 + 状态」等条件写进 filters，用户想退回来
+      // 只能逐个下拉框清空。这里统一给一个显眼的「返回」入口：清空全部筛选条件回到默认列表。
+      const teamFilterIsActive = (activeTab) => {
+        const filters = activeTab === 'closed' ? closedFilters : teamFilters;
+        return !!(
+          filters.member ||
+          filters.execution ||
+          filters.status ||
+          filters.start ||
+          filters.end ||
+          String(filters.q || '').trim()
+        );
+      };
+      const clearTeamFilters = (activeTab) => {
+        if (activeTab === 'closed') {
+          const next = { member: '', execution: '', start: '', end: '', q: '' };
+          setClosedFilters(next);
+          setClosedPage(1);
+          loadTeamTasks(false, { tab: 'closed', filters: next, page: 1, sort: closedSort, pageSize: closedPageSize });
+          return;
+        }
+        const next = { member: '', execution: '', status: '', start: '', end: '', q: '' };
+        setTeamFilters(next);
+        setTeamPage(1);
+        loadTeamTasks(false, { tab: 'open', filters: next, page: 1, sort: teamSort, pageSize: teamPageSize });
+      };
+
+      // 从助手卡片点进来时记住来源页，各视图顶部显示蓝色「返回」，点它回到来源页并清掉筛选。
+      const backToOrigin = (reset) => {
+        const origin = jumpReturnRef.current;
+        jumpReturnRef.current = '';
+        if (typeof reset === 'function') reset();
+        if (origin) switchView(origin);
+      };
+
+      const renderJumpBack = (reset) =>
+        jumpReturnRef.current
+          ? h(
+              'button',
+              {
+                className: 'zt-chip-btn zt-chip-btn-primary zt-team-back',
+                type: 'button',
+                title: '返回上一页',
+                onClick: () => backToOrigin(reset),
+              },
+              h(GlyphIcon, { name: 'chevron-left', size: 14 }),
+              h('span', null, '返回'),
+            )
+          : null;
+
+      // 任务列表的「返回」：从别的视图跳过来的就回那一页（顺手清掉筛选），
+      // 本来就在任务视图里点卡片筛出来的，就只清筛选。
+      const backFromTaskList = (activeTab) => {
+        if (jumpReturnRef.current) {
+          backToOrigin(() => {
+            setTeamFilters({ member: '', execution: '', status: '', start: '', end: '', q: '' });
+            setClosedFilters({ member: '', execution: '', start: '', end: '', q: '' });
+          });
+          return;
+        }
+        clearTeamFilters(activeTab);
+      };
+
       const renderTeamHeader = (activeTab, onExport, exporting) => {
         const counts = teamTasks.tabCounts || { open: 0, closed: 0 };
         const openCount = counts.open || 0;
@@ -7551,6 +9085,19 @@ window.__ModuleLoader__.load({
                 });
               },
             ),
+            jumpReturnRef.current || teamFilterIsActive(activeTab)
+              ? h(
+                  'button',
+                  {
+                    className: 'zt-chip-btn zt-chip-btn-primary zt-team-back',
+                    type: 'button',
+                    title: jumpReturnRef.current ? '返回上一页' : '清除筛选条件，返回全部任务',
+                    onClick: () => backFromTaskList(activeTab),
+                  },
+                  h(GlyphIcon, { name: 'chevron-left', size: 14 }),
+                  h('span', null, '返回'),
+                )
+              : null,
           ),
           h(
             'div',
@@ -8046,7 +9593,6 @@ window.__ModuleLoader__.load({
               'div',
               { className: 'zt-team-overview-head' },
               h('span', { className: 'zt-team-overview-title' }, '任务总览'),
-              h('span', { className: 'zt-team-overview-hint' }, '待办/已完成按时间区间筛选 · 延期/今天不受时间区间限制'),
             ),
             cards.length
               ? h(
@@ -8068,7 +9614,7 @@ window.__ModuleLoader__.load({
                             title: '筛选 ' + entry.label + ' 待办的任务',
                             onClick: () => patchFilters({ member: entry.key, status: '__todo__' }),
                           },
-                          h('span', { className: 'zt-team-card-value zt-team-card-value-todo' }, String(entry.todo)),
+                          h('span', { className: 'zt-team-card-value zt-team-card-value-todo' + (Number(entry.todo) === 0 ? ' zt-team-card-value-zero' : '') }, String(entry.todo)),
                           h('span', { className: 'zt-team-card-label' }, '待办'),
                         ),
                         h(
@@ -8079,7 +9625,7 @@ window.__ModuleLoader__.load({
                             title: '筛选 ' + entry.label + ' 延期的任务',
                             onClick: () => patchFilters({ member: entry.key, status: '__overdue__', start: '', end: '' }),
                           },
-                          h('span', { className: 'zt-team-card-value zt-team-card-value-overdue' }, String(entry.overdue || 0)),
+                          h('span', { className: 'zt-team-card-value zt-team-card-value-overdue' + (Number(entry.overdue || 0) === 0 ? ' zt-team-card-value-zero' : '') }, String(entry.overdue || 0)),
                           h('span', { className: 'zt-team-card-label' }, '延期'),
                         ),
                         h(
@@ -8090,8 +9636,19 @@ window.__ModuleLoader__.load({
                             title: '筛选 ' + entry.label + ' 今天到期的任务',
                             onClick: () => patchFilters({ member: entry.key, status: '__today__', start: '', end: '' }),
                           },
-                          h('span', { className: 'zt-team-card-value zt-team-card-value-today' }, String(entry.today || 0)),
-                          h('span', { className: 'zt-team-card-label' }, '今天'),
+                          h('span', { className: 'zt-team-card-value zt-team-card-value-today' + (Number(entry.today || 0) === 0 ? ' zt-team-card-value-zero' : '') }, String(entry.today || 0)),
+                          h('span', { className: 'zt-team-card-label' }, '今天待办'),
+                        ),
+                        h(
+                          'button',
+                          {
+                            className: 'zt-team-card-metric',
+                            type: 'button',
+                            title: '筛选 ' + entry.label + ' 今天完成的任务',
+                            onClick: () => patchFilters({ member: entry.key, status: '__todayDone__', start: '', end: '' }),
+                          },
+                          h('span', { className: 'zt-team-card-value zt-team-card-value-today-done' + (Number(entry.todayDone || 0) === 0 ? ' zt-team-card-value-zero' : '') }, String(entry.todayDone || 0)),
+                          h('span', { className: 'zt-team-card-label' }, '今天解决'),
                         ),
                         h(
                           'button',
@@ -8113,7 +9670,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'zt-team-filters' },
-            h('span', { className: 'zt-team-filter-label' }, '截止完成时间'),
+            h('span', { className: 'zt-team-filter-label' }, teamFilters.status === '__done__' ? '解决时间' : '截止时间'),
             renderTeamRange({
               start: teamFilters.start,
               end: teamFilters.end,
@@ -8121,8 +9678,8 @@ window.__ModuleLoader__.load({
               endRef: teamEndPickerRef,
               onStart: (value) => patchFilters({ start: value }),
               onEnd: (value) => patchFilters({ end: value }),
-              ariaStart: '截止完成时间开始',
-              ariaEnd: '截止完成时间结束',
+              ariaStart: (teamFilters.status === '__done__' ? '解决时间' : '截止时间') + '开始',
+              ariaEnd: (teamFilters.status === '__done__' ? '解决时间' : '截止时间') + '结束',
             }),
             h('button', { className: 'zt-chip-btn' + (isTodayActive ? ' zt-chip-btn-active' : ''), type: 'button', onClick: () => patchFilters({ start: todayKey, end: todayKey }) }, '今天'),
             h('button', { className: 'zt-chip-btn' + (isWeekActive ? ' zt-chip-btn-active' : ''), type: 'button', onClick: () => patchFilters({ start: weekRange.start, end: weekRange.end }) }, '本周'),
@@ -8217,7 +9774,8 @@ window.__ModuleLoader__.load({
                         th('title', '任务名称', 'zt-team-col-title'),
                         th('assignee', '指派人'),
                         th('status', '状态'),
-                        th('deadline', '截止完成时间'),
+                        th('deadline', '截止时间'),
+                        th('resolvedDate', '解决时间'),
                         th('overdue', '是否延期'),
                         th('execution', '所属迭代'),
                       ),
@@ -8270,6 +9828,11 @@ window.__ModuleLoader__.load({
                             { className: 'zt-cell-editable', title: '点击修改截止日期', onClick: (event) => openCellEditor(item, 'deadline', event) },
                             item.deadline ? h('span', { className: 'zt-team-date-value' + (overdue ? ' zt-team-date-overdue' : dueToday ? ' zt-team-date-today' : '') }, shortListDate(item.deadline)) : '—',
                           ),
+                          h(
+                            'td',
+                            { className: 'zt-team-col-resolved' },
+                            item.status === 'done' && item.resolvedDate ? shortListDate(item.resolvedDate) : '—',
+                          ),
                           h('td', null, overdue ? h('span', { className: 'zt-team-overdue-text' }, '延期') : '-'),
                           h(
                             'td',
@@ -8296,6 +9859,841 @@ window.__ModuleLoader__.load({
               loadTeamTasks(false, { tab: 'open', filters: teamFilters, page: 1, sort: teamSort, pageSize: size });
             },
           }),
+        );
+      };
+
+      const patchReqStory = (id, patch) =>
+        setTeamStories((prev) =>
+          Object.assign({}, prev, {
+            stories: (prev.stories || []).map((item) => (String(item.id) === String(id) ? Object.assign({}, item, patch) : item)),
+          }),
+        );
+
+      const changeReqStory = async (item, field, value, label) => {
+        const id = Number(item.id);
+        const url = field === 'assignee' ? '/zentao/api/assignee' : '/zentao/api/status';
+        const body =
+          field === 'assignee'
+            ? { type: 'story', id, assignedTo: value }
+            : { targetType: field === 'status' ? 'storyStatus' : 'story', id, statusKey: value };
+        const res = await api(url, {
+          method: 'POST',
+          headers: Object.assign({}, HEADERS, { 'content-type': 'application/json' }),
+          body: JSON.stringify(body),
+        });
+        if (!res || !res.ok) throw new Error((res && res.error) || '修改失败');
+        if (field === 'status') patchReqStory(id, { status: value, statusText: label || value });
+        else if (field === 'stage') patchReqStory(id, { stage: value, stageText: label || value });
+        else patchReqStory(id, { assignedToAccount: value, assignedTo: label || value || '未指派' });
+        return res;
+      };
+
+      const toggleReqSelect = (id, checked) =>
+        setReqSelected((prev) => (checked ? (prev.includes(id) ? prev : prev.concat([id])) : prev.filter((value) => value !== id)));
+      const toggleReqPageSelect = (ids, checked) =>
+        setReqSelected((prev) => (checked ? [...new Set(prev.concat(ids))] : prev.filter((value) => !ids.includes(value))));
+
+      const openReqCell = (event, item, field) => {
+        if (!event || !event.currentTarget) return;
+        const rect = event.currentTarget.getBoundingClientRect();
+        let options;
+        let current;
+        if (field === 'status') {
+          options = REQ_STATUS_OPTIONS;
+          current = item.status;
+        } else if (field === 'stage') {
+          options = REQ_STAGE_OPTIONS;
+          current = item.stage;
+        } else {
+          const seen = new Set();
+          options = (teamStories.members || [])
+            .filter((member) => member.account && !seen.has(member.account) && seen.add(member.account))
+            .map((member) => ({ value: member.account, label: member.label || member.account }));
+          current = item.assignedToAccount;
+        }
+        setReqCell({ item, field, x: rect.left, y: rect.bottom + 4, options, current, busy: false, error: '' });
+      };
+
+      const applyReqCell = async (option) => {
+        if (!reqCell || reqCell.busy) return;
+        const cell = reqCell;
+        setReqCell(Object.assign({}, cell, { busy: true, error: '' }));
+        try {
+          await changeReqStory(cell.item, cell.field, option.value, option.label);
+          setReqCell(null);
+          await loadTeamStories(true);
+        } catch (error) {
+          setReqCell(Object.assign({}, cell, { busy: false, error: error.message || String(error) }));
+        }
+      };
+
+      const applyReqBulk = async (field, value, label) => {
+        if (!reqSelected.length || reqBulkBusy || !value) return;
+        const ids = reqSelected.slice();
+        setReqBulkBusy(true);
+        setActionError('');
+        let failed = 0;
+        let cursor = 0;
+        const worker = async () => {
+          while (true) {
+            const index = cursor++;
+            if (index >= ids.length) return;
+            try {
+              await changeReqStory({ id: ids[index] }, field, value, label);
+            } catch (error) {
+              failed += 1;
+            }
+          }
+        };
+        try {
+          await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker));
+          setReqSelected([]);
+          await loadTeamStories(true);
+          if (failed) setActionError('已修改 ' + (ids.length - failed) + ' 条需求，失败 ' + failed + ' 条');
+        } finally {
+          setReqBulkBusy(false);
+        }
+      };
+
+      const BUG_STATUS_OPTIONS = [
+        { value: '', label: '全部状态' },
+        { value: 'active', label: '激活' },
+        { value: 'resolved', label: '已解决' },
+        { value: 'closed', label: '已关闭' },
+      ];
+
+      const renderBugs = () => {
+        const bugs = teamBugs.bugs || [];
+        const memberMap = new Map();
+        const execMap = new Map();
+        bugs.forEach((item) => {
+          const account = String(item.assignedToAccount || '');
+          if (!memberMap.has(account)) memberMap.set(account, item.assignedTo || '未指派');
+          const execId = String(item.executionId || '');
+          if (execId && !execMap.has(execId)) execMap.set(execId, item.executionLabel || execId);
+        });
+        const members = [...memberMap.entries()]
+          .map(([account, label]) => ({ account, label }))
+          .sort((a, b) => String(a.label).localeCompare(String(b.label), 'zh-Hans-CN'));
+        const executions = [...execMap.entries()]
+          .map(([id, label]) => ({ id, label }))
+          .sort((a, b) => String(a.label).localeCompare(String(b.label), 'zh-Hans-CN'));
+        // 禅道「由谁解决」里的时间就是 resolvedDate，不要再掺 closedDate。
+        const resolvedOf = (item) => String(item.resolvedDate || '');
+        const needle = String(bugFilters.q || '').trim().toLowerCase();
+        const filtered = bugs.filter((item) => {
+          if (bugFilters.status && String(item.status || '') !== bugFilters.status) return false;
+          if (bugFilters.member && String(item.assignedToAccount || '') !== bugFilters.member) return false;
+          if (bugFilters.execution && String(item.executionId || '') !== bugFilters.execution) return false;
+          if (bugFilters.resolvedFrom || bugFilters.resolvedTo) {
+            const day = resolvedOf(item);
+            if (!day) return false;
+            if (bugFilters.resolvedFrom && day < bugFilters.resolvedFrom) return false;
+            if (bugFilters.resolvedTo && day > bugFilters.resolvedTo) return false;
+          }
+          if (needle && !String(item.title || '').toLowerCase().includes(needle)) return false;
+          return true;
+        });
+        const dir = bugSort.dir;
+        const sorted = filtered.slice().sort((a, b) => {
+          if (bugSort.key === 'id') return (Number(a.id) - Number(b.id)) * dir;
+          if (bugSort.key === 'title') return String(a.title || '').localeCompare(String(b.title || ''), 'zh-Hans-CN') * dir;
+          if (bugSort.key === 'assignee') return String(a.assignedTo || '').localeCompare(String(b.assignedTo || ''), 'zh-Hans-CN') * dir;
+          if (bugSort.key === 'status') return String(a.statusText || '').localeCompare(String(b.statusText || ''), 'zh-Hans-CN') * dir;
+          if (bugSort.key === 'execution') return String(a.executionLabel || '').localeCompare(String(b.executionLabel || ''), 'zh-Hans-CN') * dir;
+          if (bugSort.key === 'resolver') return String(a.resolvedBy || '').localeCompare(String(b.resolvedBy || ''), 'zh-Hans-CN') * dir;
+          return resolvedOf(a).localeCompare(resolvedOf(b)) * dir;
+        });
+        const total = sorted.length;
+        const pageCount = Math.max(1, Math.ceil(total / bugPageSize));
+        const page = Math.min(bugPage, pageCount);
+        const rows = sorted.slice((page - 1) * bugPageSize, page * bugPageSize);
+        const patchFilters = (patch) => {
+          setBugPage(1);
+          setBugFilters(Object.assign({}, bugFilters, patch));
+        };
+        const toggleSort = (key) => setBugSort({ key, dir: bugSort.key === key ? -bugSort.dir : 1 });
+        const bugTh = (key, label, className) =>
+          h(
+            'th',
+            { className: 'zt-team-th' + (className ? ' ' + className : '') + (bugSort.key === key ? ' zt-th-sorted' : '') },
+            h(
+              'button',
+              { type: 'button', className: 'zt-th-btn', onClick: () => toggleSort(key) },
+              h('span', { className: 'zt-th-label' }, label),
+              bugSort.key === key
+                ? h('span', { className: 'zt-sort', 'aria-hidden': true }, h(GlyphIcon, { name: bugSort.dir === 1 ? 'arrow-up' : 'arrow-down', size: 16 }))
+                : null,
+            ),
+          );
+        const hasFilter =
+          Boolean(bugFilters.status || bugFilters.member || bugFilters.execution || bugFilters.resolvedFrom || bugFilters.resolvedTo) ||
+          Boolean(String(bugFilters.q || '').trim());
+        return h(
+          'div',
+          { className: 'zt-team zt-bug' },
+          h(
+            'div',
+            { className: 'zt-team-head' },
+            h(
+              'div',
+              { className: 'zt-team-title-wrap' },
+              h(
+                'div',
+                { className: 'zt-req-heading' },
+                h('span', { className: 'zt-req-title' }, 'BUG'),
+                h('span', { className: 'zt-req-count' }, '共 ' + bugs.length + ' 条 BUG' + (hasFilter ? '（当前 ' + filtered.length + ' 条）' : '')),
+              ),
+              renderJumpBack(() => {
+                setBugFilters({ status: '', member: '', execution: '', resolvedFrom: '', resolvedTo: '', q: '' });
+                setBugPage(1);
+              }),
+            ),
+            h(
+              'div',
+              { className: 'zt-team-actions' },
+              h(
+                'button',
+                {
+                  className: 'zt-icon-btn' + (teamBugs.loading ? ' zt-spinning' : ''),
+                  type: 'button',
+                  title: '刷新 BUG',
+                  disabled: teamBugs.loading,
+                  onClick: () => loadTeamBugs(true),
+                },
+                h(GlyphIcon, { name: 'refresh', size: 16 }),
+              ),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'zt-team-filters' },
+            h(
+              'select',
+              {
+                className: 'zt-team-input zt-team-select zt-team-execution-select',
+                value: bugFilters.execution,
+                onChange: (event) => patchFilters({ execution: event.target.value }),
+                title: '按所属迭代筛选',
+              },
+              h('option', { value: '' }, '全部迭代'),
+              executions.map((execution) => h('option', { key: execution.id, value: execution.id }, execution.label)),
+            ),
+            h(
+              'select',
+              {
+                className: 'zt-team-input zt-team-select',
+                value: bugFilters.member,
+                onChange: (event) => patchFilters({ member: event.target.value }),
+                title: '按指派人筛选',
+              },
+              h('option', { value: '' }, '全部成员'),
+              members.map((member) => h('option', { key: member.account, value: member.account }, member.label)),
+            ),
+            h(
+              'select',
+              {
+                className: 'zt-team-input zt-team-select',
+                value: bugFilters.status,
+                onChange: (event) => patchFilters({ status: event.target.value }),
+                title: '按状态筛选',
+              },
+              BUG_STATUS_OPTIONS.map((option) => h('option', { key: option.value, value: option.value }, option.label)),
+            ),
+            h('span', { className: 'zt-team-filter-label zt-bug-range-label' }, '解决时间'),
+            h('input', {
+              className: 'zt-team-input zt-bug-date',
+              type: 'date',
+              value: bugFilters.resolvedFrom,
+              onChange: (event) => patchFilters({ resolvedFrom: event.target.value }),
+              title: '解决时间开始',
+            }),
+            h('span', { className: 'zt-bug-range-sep' }, '—'),
+            h('input', {
+              className: 'zt-team-input zt-bug-date',
+              type: 'date',
+              value: bugFilters.resolvedTo,
+              onChange: (event) => patchFilters({ resolvedTo: event.target.value }),
+              title: '解决时间结束',
+            }),
+            h('input', {
+              className: 'zt-team-input zt-bug-search',
+              type: 'text',
+              value: bugFilters.q,
+              placeholder: '搜索 BUG 标题',
+              onChange: (event) => patchFilters({ q: event.target.value }),
+            }),
+            hasFilter
+              ? h(
+                  'button',
+                  {
+                    className: 'zt-chip-btn zt-chip-btn-primary',
+                    type: 'button',
+                    onClick: () => setBugFilters({ status: '', member: '', execution: '', resolvedFrom: '', resolvedTo: '', q: '' }),
+                  },
+                  '清除筛选',
+                )
+              : null,
+          ),
+          teamBugs.error
+            ? h('div', { className: 'zt-team-overview' }, h('div', { className: 'zt-team-overview-empty' }, '读取 BUG 失败：' + teamBugs.error))
+            : h(
+                'div',
+                { className: 'zt-team-body' },
+                total === 0
+                  ? h('div', { className: 'zt-team-empty' }, teamBugs.loading ? '正在读取 BUG…' : '没有符合条件的 BUG')
+                  : h(
+                      'table',
+                      { className: 'zt-table zt-table-team zt-bug-table' },
+                      h(
+                        'colgroup',
+                        null,
+                        h('col', { style: { width: '8%' } }),
+                        h('col', { style: { width: '26%' } }),
+                        h('col', { style: { width: '12%' } }),
+                        h('col', { style: { width: '11%' } }),
+                        h('col', { style: { width: '20%' } }),
+                        h('col', { style: { width: '10%' } }),
+                        h('col', { style: { width: '13%' } }),
+                      ),
+                      h(
+                        'thead',
+                        null,
+                        h(
+                          'tr',
+                          null,
+                          bugTh('id', 'ID', 'zt-team-col-id zt-bug-col-id'),
+                          bugTh('title', 'BUG 标题', 'zt-team-col-title'),
+                          bugTh('assignee', '指派人', 'zt-team-col-assignee'),
+                          bugTh('status', '状态', 'zt-team-col-status'),
+                          bugTh('execution', '所属迭代', 'zt-team-col-execution'),
+                          bugTh('resolver', '解决人', 'zt-team-col-resolver'),
+                          bugTh('resolvedDate', '解决时间', 'zt-team-col-resolved'),
+                        ),
+                      ),
+                      h(
+                        'tbody',
+                        null,
+                        rows.map((item) =>
+                          h(
+                            'tr',
+                            { key: item.id },
+                            h('td', { className: 'zt-team-col-id zt-bug-col-id' }, String(item.id)),
+                            h(
+                              'td',
+                              { className: 'zt-team-col-title', title: item.title },
+                              h('a', { href: baseUrl + item.url, target: '_blank', rel: 'noreferrer noopener' }, item.title || '（无标题）'),
+                            ),
+                            h('td', { className: 'zt-team-col-assignee' }, item.assignedTo || '—'),
+                            h(
+                              'td',
+                              { className: 'zt-team-col-status' },
+                              item.statusText || item.status
+                                ? h('span', { className: 'zt-today-tag zt-today-tag-' + statusTone(item.status) }, item.statusText || item.status)
+                                : '—',
+                            ),
+                            h('td', { className: 'zt-team-col-execution zt-bug-col-exec', title: item.executionLabel || '' }, item.executionLabel || '—'),
+                            h('td', { className: 'zt-team-col-resolver' }, item.resolvedBy || '—'),
+                            h('td', { className: 'zt-team-col-resolved zt-bug-col-resolved' }, resolvedOf(item) || '—'),
+                          ),
+                        ),
+                      ),
+                    ),
+              ),
+          renderTeamPager({
+            total,
+            page,
+            pageCount,
+            pageSize: bugPageSize,
+            setPage: setBugPage,
+            setPageSize: (size) => {
+              setBugPageSize(size);
+              setBugPage(1);
+            },
+          }),
+        );
+      };
+
+      const renderRequirements = () => {
+        const stories = teamStories.stories || [];
+        const members = (teamStories.members || []).slice();
+        if (stories.some((item) => !item.assignedToAccount)) {
+          members.push({ account: '', label: '未指派' });
+        }
+        const cardSource = stories.filter((item) => {
+          if (!reqFilters.execution) return true;
+          return (item.iterations || []).some((execution) => String(execution.id) === String(reqFilters.execution));
+        });
+        const cardMap = new Map();
+        cardSource.forEach((item) => {
+          const key = item.assignedToAccount || item.assignedTo || '未指派';
+          const entry = cardMap.get(key) || { key, label: item.assignedTo || '未指派', active: 0, closed: 0 };
+          if (item.status === 'closed') entry.closed += 1;
+          else entry.active += 1;
+          cardMap.set(key, entry);
+        });
+        const cards = [...cardMap.values()].sort((a, b) => a.label.localeCompare(b.label, 'zh-Hans-CN'));
+        const needle = String(reqFilters.q || '').trim().toLowerCase();
+        const filtered = stories.filter((item) => {
+          if (reqFilters.execution && !(item.iterations || []).some((execution) => String(execution.id) === String(reqFilters.execution))) return false;
+          if (reqFilters.member && String(item.assignedToAccount || item.assignedTo || '未指派') !== String(reqFilters.member)) return false;
+          if (reqFilters.status === 'open' && item.status === 'closed') return false;
+          if (reqFilters.status === 'closed' && item.status !== 'closed') return false;
+          if (reqFilters.closedFrom || reqFilters.closedTo) {
+            const closedDay = String(item.closedDate || '');
+            if (!closedDay) return false;
+            if (reqFilters.closedFrom && closedDay < reqFilters.closedFrom) return false;
+            if (reqFilters.closedTo && closedDay > reqFilters.closedTo) return false;
+          }
+          if (reqFilters.stage && String(item.stage || '') !== String(reqFilters.stage)) return false;
+          if (needle && !String(item.title || '').toLowerCase().includes(needle)) return false;
+          return true;
+        });
+        const sortValue = (item, key) => {
+          if (key === 'id') return Number(item.id) || 0;
+          if (key === 'title') return String(item.title || '');
+          if (key === 'assignee') return String(item.assignedTo || '');
+          if (key === 'status') return String(item.statusText || item.status || '');
+          if (key === 'stage') return String(item.stageText || item.stage || '');
+          return (item.iterations || []).map((execution) => execution.label).join(' / ');
+        };
+        const sorted = filtered.slice().sort((a, b) => {
+          const av = sortValue(a, reqSort.key);
+          const bv = sortValue(b, reqSort.key);
+          if (av === '' && bv !== '') return 1;
+          if (bv === '' && av !== '') return -1;
+          if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * reqSort.dir;
+          return String(av).localeCompare(String(bv), 'zh-Hans-CN') * reqSort.dir;
+        });
+        const total = sorted.length;
+        const pageCount = Math.max(1, Math.ceil(total / reqPageSize));
+        const page = Math.min(reqPage, pageCount);
+        const rows = sorted.slice((page - 1) * reqPageSize, page * reqPageSize);
+        const pageIds = rows.map((item) => item.id);
+        const allPageSelected = pageIds.length > 0 && pageIds.every((id) => reqSelected.includes(id));
+        const toggleReqSort = (key) =>
+          setReqSort((prev) => (prev.key === key ? { key, dir: -prev.dir } : { key, dir: 1 }));
+        const patchFilters = (patch) => {
+          setReqFilters((prev) => Object.assign({}, prev, patch));
+          setReqPage(1);
+          setReqSelected([]);
+        };
+        const clearFilters = () => {
+          setReqFilters({ execution: '', member: '', status: '', stage: '', q: '', closedFrom: '', closedTo: '' });
+          setReqPage(1);
+          setReqSelected([]);
+        };
+        const reqTh = (key, label, className) =>
+          h(
+            'th',
+            { key, className: 'zt-team-th' + (className ? ' ' + className : '') + (reqSort.key === key ? ' zt-th-sorted' : '') },
+            h(
+              'button',
+              { type: 'button', className: 'zt-th-btn', onClick: () => toggleReqSort(key) },
+              h('span', { className: 'zt-th-label' }, label),
+              reqSort.key === key
+                ? h('span', { className: 'zt-sort', 'aria-hidden': true }, h(GlyphIcon, { name: reqSort.dir === 1 ? 'arrow-up' : 'arrow-down', size: 16 }))
+                : null,
+            ),
+          );
+        const reqBulkBar = reqSelected.length
+          ? h(
+              'div',
+              { className: 'zt-team-bulk zt-req-bulk' },
+              h('span', { className: 'zt-team-bulk-count' }, '已选 ' + reqSelected.length + ' 项'),
+              reqBulkBusy ? h('span', { className: 'zt-team-bulk-busy' }, '正在修改…') : null,
+              h(
+                'select',
+                {
+                  className: 'zt-team-input zt-team-select zt-team-bulk-select',
+                  value: '',
+                  disabled: reqBulkBusy,
+                  onChange: (event) => {
+                    const option = REQ_STATUS_OPTIONS.find((entry) => entry.value === event.target.value);
+                    if (option) applyReqBulk('status', option.value, option.label);
+                  },
+                },
+                h('option', { value: '' }, '修改状态'),
+                REQ_STATUS_OPTIONS.map((option) => h('option', { key: option.value, value: option.value }, option.label)),
+              ),
+              h(
+                'select',
+                {
+                  className: 'zt-team-input zt-team-select zt-team-bulk-select',
+                  value: '',
+                  disabled: reqBulkBusy,
+                  onChange: (event) => {
+                    const option = REQ_STAGE_OPTIONS.find((entry) => entry.value === event.target.value);
+                    if (option) applyReqBulk('stage', option.value, option.label);
+                  },
+                },
+                h('option', { value: '' }, '修改阶段'),
+                REQ_STAGE_OPTIONS.map((option) => h('option', { key: option.value, value: option.value }, option.label)),
+              ),
+              h(
+                'select',
+                {
+                  className: 'zt-team-input zt-team-select zt-team-bulk-select',
+                  value: '',
+                  disabled: reqBulkBusy,
+                  onChange: (event) => {
+                    const option = (teamStories.members || []).find((member) => member.account === event.target.value);
+                    if (option) applyReqBulk('assignee', option.account, option.label);
+                  },
+                },
+                h('option', { value: '' }, '修改指派人'),
+                (teamStories.members || [])
+                  .filter((member) => member.account)
+                  .map((member) => h('option', { key: member.account, value: member.account }, member.label || member.account)),
+              ),
+              h('button', { className: 'zt-chip-btn', type: 'button', disabled: reqBulkBusy, onClick: () => setReqSelected([]) }, '清空选择'),
+            )
+          : null;
+        return h(
+          'div',
+          { className: 'zt-team zt-req' },
+          h(
+            'div',
+            { className: 'zt-team-head' },
+            h(
+              'div',
+              { className: 'zt-team-title-wrap' },
+              h('div', { className: 'zt-req-heading' },
+                h('span', { className: 'zt-req-title' }, '需求'),
+                h('span', { className: 'zt-req-count' }, '共 ' + stories.length + ' 条研发需求'),
+              ),
+              renderJumpBack(() => {
+                setReqFilters({ execution: '', member: '', status: '', stage: '', q: '', closedFrom: '', closedTo: '' });
+                setReqPage(1);
+                setReqSelected([]);
+              }),
+            ),
+            h(
+              'div',
+              { className: 'zt-team-actions' },
+              h(
+                'button',
+                {
+                  className: 'zt-icon-btn' + (teamStories.loading ? ' zt-spinning' : ''),
+                  type: 'button',
+                  title: '刷新需求',
+                  disabled: teamStories.loading,
+                  onClick: () => loadTeamStories(true),
+                },
+                h(GlyphIcon, { name: 'refresh', size: 16 }),
+              ),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'zt-team-overview' },
+            h(
+              'div',
+              { className: 'zt-team-overview-head' },
+              h('span', { className: 'zt-team-overview-title' }, '需求总览'),
+              h('span', { className: 'zt-team-overview-hint' }, '按迭代 / 指派人筛选 · 已激活 / 已关闭'),
+            ),
+            cards.length
+              ? h(
+                  'div',
+                  { className: 'zt-team-cards' },
+                  cards.map((entry, index) =>
+                    h(
+                      'div',
+                      { key: entry.key, className: 'zt-team-card zt-req-card', style: { '--zt-card-accent': teamCardAccent(entry.key, index) } },
+                      h('div', { className: 'zt-team-card-name', title: entry.label }, entry.label),
+                      h(
+                        'div',
+                        { className: 'zt-team-card-metrics' },
+                        h(
+                          'button',
+                          {
+                            className: 'zt-team-card-metric',
+                            type: 'button',
+                            title: '筛选 ' + entry.label + ' 已激活的研发需求',
+                            onClick: () => patchFilters({ member: entry.key, status: 'open' }),
+                          },
+                          h('span', { className: 'zt-team-card-value zt-team-card-value-todo' + (Number(entry.active) === 0 ? ' zt-team-card-value-zero' : '') }, String(entry.active)),
+                          h('span', { className: 'zt-team-card-label' }, '已激活'),
+                        ),
+                        h(
+                          'button',
+                          {
+                            className: 'zt-team-card-metric',
+                            type: 'button',
+                            title: '筛选 ' + entry.label + ' 已关闭的研发需求',
+                            onClick: () => patchFilters({ member: entry.key, status: 'closed' }),
+                          },
+                          h('span', { className: 'zt-team-card-value zt-team-card-value-done' + (Number(entry.closed) === 0 ? ' zt-team-card-value-zero' : '') }, String(entry.closed)),
+                          h('span', { className: 'zt-team-card-label' }, '已关闭'),
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              : h('div', { className: 'zt-team-overview-empty' }, teamStories.loading ? '正在汇总研发需求…' : '暂无研发需求'),
+          ),
+          h(
+            'div',
+            { className: 'zt-team-filters' },
+            h(
+              'select',
+              {
+                className: 'zt-team-input zt-team-select zt-team-execution-select',
+                value: reqFilters.execution,
+                onChange: (event) => patchFilters({ execution: event.target.value }),
+                title: '按所属迭代筛选',
+              },
+              h('option', { value: '' }, '全部迭代'),
+              (teamStories.iterations || []).map((execution) =>
+                h('option', { key: execution.id, value: execution.id }, execution.label),
+              ),
+            ),
+            h(
+              'select',
+              { className: 'zt-team-input zt-team-select', value: reqFilters.member, onChange: (event) => patchFilters({ member: event.target.value }) },
+              h('option', { value: '' }, '全部成员'),
+              members.map((member) => h('option', { key: member.account || member.label, value: member.account || member.label }, member.label)),
+            ),
+            h(
+              'select',
+              { className: 'zt-team-input zt-team-select', value: reqFilters.status, onChange: (event) => patchFilters({ status: event.target.value }) },
+              h('option', { value: '' }, '全部状态'),
+              h('option', { value: 'open' }, '已激活'),
+              h('option', { value: 'closed' }, '已关闭'),
+            ),
+            h(
+              'select',
+              { className: 'zt-team-input zt-team-select zt-req-stage-select', value: reqFilters.stage, onChange: (event) => patchFilters({ stage: event.target.value }), title: '按阶段筛选' },
+              h('option', { value: '' }, '全部阶段'),
+              REQ_STAGE_OPTIONS.map((option) => h('option', { key: option.value, value: option.value }, option.label)),
+            ),
+            h('input', {
+              className: 'zt-team-input zt-team-search',
+              placeholder: '搜索需求名称',
+              value: reqFilters.q,
+              onChange: (event) => patchFilters({ q: event.target.value }),
+            }),
+            reqFilters.closedFrom || reqFilters.closedTo
+              ? h(
+                  'button',
+                  {
+                    className: 'zt-chip-btn zt-chip-btn-active zt-req-closed-chip',
+                    type: 'button',
+                    title: '当前只显示这段时间关闭的需求，点击取消',
+                    onClick: () => patchFilters({ closedFrom: '', closedTo: '' }),
+                  },
+                  '关闭于 ' +
+                    (reqFilters.closedFrom === reqFilters.closedTo
+                      ? String(reqFilters.closedFrom || '').slice(5)
+                      : String(reqFilters.closedFrom || '').slice(5) + ' ~ ' + String(reqFilters.closedTo || '').slice(5)) +
+                    ' ×',
+                )
+              : null,
+            h('button', { className: 'zt-chip-btn zt-chip-btn-primary', type: 'button', onClick: clearFilters }, '清除筛选'),
+          ),
+          reqBulkBar,
+          h(
+            'div',
+            { className: 'zt-team-body' },
+            teamStories.loading && !teamStories.loaded
+              ? h('div', { className: 'zt-team-loading' }, '正在汇总所有迭代的需求…')
+              : teamStories.error && !teamStories.loaded
+                ? h('div', { className: 'zt-team-empty' }, teamStories.error)
+                : total === 0
+                  ? h('div', { className: 'zt-team-empty' }, '没有符合条件的需求')
+                  : h(
+                      'table',
+                      { className: 'zt-table zt-table-team zt-req-table' },
+                      h(
+                        'colgroup',
+                        null,
+                        h('col', { style: { width: '36px' } }),
+                        h('col', { style: { width: '7%' } }),
+                        h('col', { style: { width: '27%' } }),
+                        h('col', { style: { width: '13%' } }),
+                        h('col', { style: { width: '11%' } }),
+                        h('col', { style: { width: '12%' } }),
+                        h('col', { style: { width: '24%' } }),
+                      ),
+                      h(
+                        'thead',
+                        null,
+                        h(
+                          'tr',
+                          null,
+                          h(
+                            'th',
+                            { className: 'zt-team-th zt-team-col-check' },
+                            h(
+                              'label',
+                              { className: 'zt-team-check', title: '全选当前页' },
+                              h('input', {
+                                type: 'checkbox',
+                                checked: allPageSelected,
+                                disabled: !rows.length || reqBulkBusy,
+                                onChange: (event) => toggleReqPageSelect(pageIds, event.target.checked),
+                              }),
+                            ),
+                          ),
+                          reqTh('id', 'ID', 'zt-team-col-id zt-req-col-id'),
+                          reqTh('title', '需求名称', 'zt-team-col-title zt-req-col-name'),
+                          reqTh('assignee', '指派人', 'zt-team-col-assignee zt-req-col-assignee'),
+                          reqTh('status', '状态', 'zt-team-col-status zt-req-col-status'),
+                          reqTh('stage', '阶段', 'zt-team-col-stage zt-req-col-stage'),
+                          reqTh('execution', '所属迭代', 'zt-team-col-execution zt-req-col-exec'),
+                        ),
+                      ),
+                      h(
+                        'tbody',
+                        null,
+                        rows.map((item) => {
+                          const checked = reqSelected.includes(item.id);
+                          return h(
+                            'tr',
+                            { key: item.id, className: checked ? 'zt-req-row-selected' : undefined },
+                            h(
+                              'td',
+                              { className: 'zt-team-col-check' },
+                              h(
+                                'label',
+                                { className: 'zt-team-check', title: '选择该需求' },
+                                h('input', {
+                                  type: 'checkbox',
+                                  checked,
+                                  disabled: reqBulkBusy,
+                                  onChange: (event) => toggleReqSelect(item.id, event.target.checked),
+                                }),
+                              ),
+                            ),
+                            h('td', { className: 'zt-team-col-id zt-req-col-id' }, String(item.id)),
+                            h(
+                              'td',
+                              { className: 'zt-team-col-title zt-req-col-name', title: item.title },
+                              h('a', { href: baseUrl + item.url, target: '_blank', rel: 'noreferrer noopener' }, item.title || '（无标题）'),
+                            ),
+                            h(
+                              'td',
+                              { className: 'zt-team-col-assignee zt-req-col-assignee' },
+                              h(
+                                'button',
+                                { className: 'zt-cell-action zt-req-cell-btn', type: 'button', title: '点击修改指派人', onClick: (event) => openReqCell(event, item, 'assignee') },
+                                item.assignedTo || '—',
+                              ),
+                            ),
+                            h(
+                              'td',
+                              { className: 'zt-team-col-status zt-req-col-status' },
+                              h(
+                                'button',
+                                { className: 'zt-cell-action zt-req-cell-btn', type: 'button', title: '点击修改状态', onClick: (event) => openReqCell(event, item, 'status') },
+                                h('span', { className: 'zt-today-tag zt-today-tag-' + statusTone(item.status) }, item.statusText || item.status || '—'),
+                              ),
+                            ),
+                            h(
+                              'td',
+                              { className: 'zt-team-col-stage zt-req-col-stage' },
+                              h(
+                                'button',
+                                { className: 'zt-cell-action zt-req-cell-btn', type: 'button', title: '点击修改阶段', onClick: (event) => openReqCell(event, item, 'stage') },
+                                item.stageText || item.stage || '—',
+                              ),
+                            ),
+                            h(
+                              'td',
+                              { className: 'zt-team-col-execution zt-req-col-exec' },
+                              (item.iterations || []).length
+                                ? h(
+                                    'div',
+                                    { className: 'zt-req-iters' },
+                                    item.iterations.map((execution) =>
+                                      h(
+                                        'div',
+                                        {
+                                          key: execution.id,
+                                          className: 'zt-req-iter',
+                                          title: execution.label + (execution.delayed ? ' · 已延期' : ''),
+                                        },
+                                        h('span', { className: 'zt-req-iter-label' }, execution.label),
+                                        execution.delayed ? h('span', { className: 'zt-req-delayed' }, '已延期') : null,
+                                      ),
+                                    ),
+                                  )
+                                : '—',
+                            ),
+                          );
+                        }),
+                      ),
+                    ),
+          ),
+          renderTeamPager({
+            total,
+            page,
+            pageCount,
+            pageSize: reqPageSize,
+            setPage: (next) => {
+              setReqPage(next);
+              setReqSelected([]);
+            },
+            setPageSize: (size) => {
+              setReqPageSize(size);
+              setReqPage(1);
+              setReqSelected([]);
+            },
+          }),
+          reqCell
+            ? (() => {
+                const width = 224;
+                const viewportW = typeof window !== 'undefined' ? window.innerWidth || 1200 : 1200;
+                const viewportH = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
+                const options = reqCell.options || [];
+                const estimated = Math.min(360, 52 + options.length * 34);
+                const left = clamp(reqCell.x, 8, Math.max(8, viewportW - width - 8));
+                const top = clamp(reqCell.y, 8, Math.max(8, viewportH - estimated - 8));
+                const label = reqCell.field === 'status' ? '修改需求状态' : reqCell.field === 'stage' ? '修改需求阶段' : '修改指派人';
+                return h(
+                  'div',
+                  { className: 'zt-popup-layer', onClick: () => setReqCell(null) },
+                  h(
+                    'div',
+                    {
+                      className: 'zt-popup zt-req-popup',
+                      style: { left: left + 'px', top: top + 'px', width: width + 'px' },
+                      role: 'menu',
+                      'aria-label': label,
+                      onClick: (event) => event.stopPropagation(),
+                    },
+                    h('div', { className: 'zt-popup-head' }, label),
+                    h('div', { className: 'zt-req-popup-task', title: reqCell.item.title }, reqCell.item.title),
+                    reqCell.error ? h('div', { className: 'zt-cal-status-error' }, reqCell.error) : null,
+                    reqCell.busy
+                      ? h('div', { className: 'zt-popup-loading' }, '保存中…')
+                      : options.length
+                        ? h(
+                            'div',
+                            { className: 'zt-popup-list' },
+                            options.map((option) => {
+                              const active = String(option.value) === String(reqCell.current);
+                              return h(
+                                'button',
+                                {
+                                  key: option.value,
+                                  type: 'button',
+                                  role: 'menuitemradio',
+                                  'aria-checked': active ? 'true' : 'false',
+                                  className: 'zt-popup-item' + (active ? ' zt-popup-item-active' : ''),
+                                  disabled: active,
+                                  onClick: () => applyReqCell(option),
+                                },
+                                option.label,
+                              );
+                            }),
+                          )
+                        : h('div', { className: 'zt-popup-loading' }, '暂无可选项'),
+                  ),
+                );
+              })()
+            : null,
         );
       };
 
@@ -8394,6 +10792,58 @@ window.__ModuleLoader__.load({
         );
       })();
 
+      const calendarTaskPopup = (() => {
+        if (!calendarTaskMenu) return null;
+        const width = 210;
+        const viewportW = typeof window !== 'undefined' ? window.innerWidth || 1200 : 1200;
+        const viewportH = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
+        const estimated = 236;
+        const left = clamp(calendarTaskMenu.x, 8, Math.max(8, viewportW - width - 8));
+        const top = clamp(calendarTaskMenu.y, 8, Math.max(8, viewportH - estimated - 8));
+        const actions = [
+          ['status', '修改任务状态'],
+          ['deadline', '修改截止日期'],
+          ['assignee', '修改指派人'],
+          ['execution', '修改迭代'],
+        ];
+        return h(
+          'div',
+          {
+            className: 'zt-popup-layer',
+            onClick: () => setCalendarTaskMenu(null),
+          },
+          h(
+            'div',
+            {
+              className: 'zt-popup zt-cal-task-menu',
+              style: { left: left + 'px', top: top + 'px', width: width + 'px' },
+              role: 'menu',
+              'aria-label': '任务操作',
+              onClick: (event) => event.stopPropagation(),
+            },
+            h('div', { className: 'zt-popup-head' }, '任务操作'),
+            h('div', { className: 'zt-cal-status-task', title: calendarTaskMenu.task.title }, calendarTaskMenu.task.title),
+            h(
+              'div',
+              { className: 'zt-popup-list' },
+              actions.map(([key, label]) =>
+                h(
+                  'button',
+                  {
+                    key,
+                    type: 'button',
+                    role: 'menuitem',
+                    className: 'zt-popup-item',
+                    onClick: (event) => openCalendarTaskAction(key, event),
+                  },
+                  label,
+                ),
+              ),
+            ),
+          ),
+        );
+      })();
+
       const calendarStatusPopup = (() => {
         if (!calendarStatusMenu) return null;
         const width = 220;
@@ -8447,6 +10897,409 @@ window.__ModuleLoader__.load({
         );
       })();
 
+      // 迭代列表里的计数：有数才能点，点击在浏览器里打开禅道该迭代对应的列表页。
+      const iterCountCell = (item, count, label, page) => {
+        const value = Number(count) || 0;
+        if (!value) return h('td', { className: 'zt-iter-col-count' }, '0');
+        return h(
+          'td',
+          { className: 'zt-iter-col-count' },
+          h(
+            'a',
+            {
+              className: 'zt-iter-count-link',
+              href: baseUrl + '/execution-' + page + '-' + item.id + '.html',
+              target: '_blank',
+              rel: 'noreferrer noopener',
+              title: '在禅道中打开该迭代的' + label + '列表',
+            },
+            String(value),
+          ),
+        );
+      };
+
+      const renderIterations = () => {
+        const iterations = teamIterations.iterations || [];
+        const projectLabel = (item) => item.projectName || '未归属项目';
+        const projects = [...new Set(iterations.map(projectLabel))].sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'));
+        const patchFilters = (patch) => {
+          setIterFilters((prev) => Object.assign({}, prev, patch));
+          setIterPage(1);
+          setIterSelected([]);
+        };
+        const clearFilters = () => {
+          setIterFilters({ project: '', status: '', delayed: '', q: '' });
+          setIterPage(1);
+          setIterSelected([]);
+        };
+        const scope = iterations.filter((item) => !iterFilters.project || projectLabel(item) === iterFilters.project);
+        const doingCount = scope.filter((item) => item.status === 'doing').length;
+        const delayedCount = scope.filter((item) => !!item.delayed).length;
+        const doingActive = iterFilters.status === 'doing' && !iterFilters.delayed;
+        const delayedActive = iterFilters.delayed === 'yes';
+        const clickDoing = () => {
+          if (doingActive) patchFilters({ status: '', delayed: '' });
+          else patchFilters({ status: 'doing', delayed: '' });
+        };
+        const clickDelayed = () => {
+          if (delayedActive) patchFilters({ delayed: '' });
+          else patchFilters({ status: '', delayed: 'yes' });
+        };
+        const needle = String(iterFilters.q || '').trim().toLowerCase();
+        const filtered = iterations.filter((item) => {
+          if (iterFilters.project && projectLabel(item) !== iterFilters.project) return false;
+          if (iterFilters.status && String(item.status || '') !== iterFilters.status) return false;
+          if (iterFilters.delayed === 'yes' && !item.delayed) return false;
+          if (iterFilters.delayed === 'no' && item.delayed) return false;
+          if (needle) {
+            const hay = [item.name, item.code, item.projectName, item.statusText].join(' ').toLowerCase();
+            if (!hay.includes(needle)) return false;
+          }
+          return true;
+        });
+        const iterPriority = (item) => {
+          if (String(item.status || '') === 'closed') return 6;
+          if (item.delayed) {
+            if (String(item.status || '') === 'doing') return 0;
+            if (String(item.status || '') === 'wait') return 1;
+            return 2;
+          }
+          if (String(item.status || '') === 'doing') return 3;
+          if (String(item.status || '') === 'wait') return 4;
+          return 5;
+        };
+        const valueOf = (item, key) => {
+          if (key === 'priority') return iterPriority(item);
+          if (key === 'delayed') return item.delayed ? 1 : 0;
+          if (key === 'project') return item.projectName || '未归属项目';
+          if (key === 'status') return item.statusText || '';
+          return item[key] === undefined || item[key] === null ? '' : item[key];
+        };
+        const sorted = filtered.slice().sort((a, b) => {
+          if (iterSort.key === 'priority') {
+            const byPriority = iterPriority(a) - iterPriority(b);
+            if (byPriority) return byPriority;
+            const byEnd = String(a.end || '').localeCompare(String(b.end || ''), { numeric: true });
+            return byEnd || String(a.name || '').localeCompare(String(b.name || ''), { numeric: true, sensitivity: 'base' });
+          }
+          const av = valueOf(a, iterSort.key);
+          const bv = valueOf(b, iterSort.key);
+          const emptyA = av === '' || av === undefined;
+          const emptyB = bv === '' || bv === undefined;
+          if (emptyA && emptyB) return 0;
+          if (emptyA) return 1;
+          if (emptyB) return -1;
+          if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * iterSort.dir;
+          return String(av).localeCompare(String(bv), { numeric: true, sensitivity: 'base' }) * iterSort.dir;
+        });
+        const total = sorted.length;
+        const pageCount = Math.max(1, Math.ceil(total / iterPageSize));
+        const page = Math.min(iterPage, pageCount);
+        const rows = sorted.slice((page - 1) * iterPageSize, page * iterPageSize);
+        const pageIds = rows.map((item) => item.id);
+        const allPageSelected = pageIds.length > 0 && pageIds.every((id) => iterSelected.includes(id));
+        const toggleSort = (key) => {
+          setIterSort((prev) => (prev.key === key ? { key, dir: prev.dir === 1 ? -1 : 1 } : { key, dir: 1 }));
+        };
+        const toggleSelect = (id, checked) =>
+          setIterSelected((prev) => (checked ? (prev.includes(id) ? prev : prev.concat([id])) : prev.filter((value) => value !== id)));
+        const togglePageSelect = (ids, checked) =>
+          setIterSelected((prev) => (checked ? [...new Set(prev.concat(ids))] : prev.filter((value) => !ids.includes(value))));
+        const iterTh = (key, label, className) =>
+          h(
+            'th',
+            { key, className: 'zt-team-th' + (className ? ' ' + className : '') + (iterSort.key === key ? ' zt-th-sorted' : '') },
+            h(
+              'button',
+              { type: 'button', className: 'zt-th-btn', onClick: () => toggleSort(key) },
+              h('span', { className: 'zt-th-label' }, label),
+              iterSort.key === key
+                ? h('span', { className: 'zt-sort', 'aria-hidden': true }, h(GlyphIcon, { name: iterSort.dir === 1 ? 'arrow-up' : 'arrow-down', size: 16 }))
+                : null,
+            ),
+          );
+        const bulkBar = iterSelected.length
+          ? h(
+              'div',
+              { className: 'zt-team-bulk zt-iter-bulk' },
+              h('span', { className: 'zt-team-bulk-count' }, '已选 ' + iterSelected.length + ' 项'),
+              h('button', { className: 'zt-chip-btn', type: 'button', onClick: () => setIterSelected([]) }, '清空选择'),
+            )
+          : null;
+        return h(
+          'div',
+          { className: 'zt-team zt-iter' },
+          h(
+            'div',
+            { className: 'zt-team-head' },
+            h(
+              'div',
+              { className: 'zt-team-title-wrap' },
+              h('div', { className: 'zt-req-heading' },
+                h('span', { className: 'zt-req-title' }, '迭代'),
+                h('span', { className: 'zt-req-count' }, '共 ' + iterations.length + ' 个迭代'),
+              ),
+              renderJumpBack(() => {
+                setIterFilters({ project: '', status: '', delayed: '', q: '' });
+              }),
+            ),
+            h(
+              'div',
+              { className: 'zt-team-actions' },
+              h(
+                'button',
+                {
+                  className: 'zt-icon-btn' + (teamIterations.loading ? ' zt-spinning' : ''),
+                  type: 'button',
+                  title: '刷新迭代统计',
+                  disabled: teamIterations.loading,
+                  onClick: () => loadTeamIterations(true),
+                },
+                h(GlyphIcon, { name: 'refresh', size: 16 }),
+              ),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'zt-team-overview zt-iter-overview' },
+            h(
+              'div',
+              { className: 'zt-team-overview-head' },
+              h('span', { className: 'zt-team-overview-title' }, '迭代总览'),
+            ),
+            h(
+              'div',
+              { className: 'zt-iter-cards' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'zt-iter-card zt-iter-card-doing' + (doingActive ? ' zt-iter-card-active' : ''),
+                  onClick: clickDoing,
+                  title: doingActive ? '取消进行中筛选' : '只看进行中的迭代',
+                },
+                h('span', { className: 'zt-iter-card-label' }, '进行中'),
+                h('span', { className: 'zt-iter-card-value' }, String(doingCount)),
+                h('span', { className: 'zt-iter-card-hint' }, '个迭代'),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'zt-iter-card zt-iter-card-delayed' + (delayedActive ? ' zt-iter-card-active' : ''),
+                  onClick: clickDelayed,
+                  title: delayedActive ? '取消延期筛选' : '只看延期的迭代',
+                },
+                h('span', { className: 'zt-iter-card-label' }, '延期'),
+                h('span', { className: 'zt-iter-card-value' + (delayedCount > 0 ? ' zt-iter-card-value-alert' : '') }, String(delayedCount)),
+                h('span', { className: 'zt-iter-card-hint' }, '个迭代'),
+              ),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'zt-team-filters zt-iter-filters' },
+            h(
+              'select',
+              {
+                className: 'zt-team-input zt-team-select',
+                value: iterFilters.project,
+                onChange: (event) => patchFilters({ project: event.target.value }),
+                title: '按所属项目筛选',
+              },
+              h('option', { value: '' }, '全部项目'),
+              projects.map((name) => h('option', { key: name, value: name }, name)),
+            ),
+            h(
+              'select',
+              {
+                className: 'zt-team-input zt-team-select',
+                value: iterFilters.status,
+                onChange: (event) => patchFilters({ status: event.target.value }),
+              },
+              h('option', { value: '' }, '全部状态'),
+              EXEC_STATUS_OPTIONS.map((option) => h('option', { key: option.value, value: option.value }, option.label)),
+            ),
+            h(
+              'select',
+              {
+                className: 'zt-team-input zt-team-select',
+                value: iterFilters.delayed,
+                onChange: (event) => patchFilters({ delayed: event.target.value }),
+              },
+              h('option', { value: '' }, '是否延期'),
+              h('option', { value: 'yes' }, '仅延期'),
+              h('option', { value: 'no' }, '未延期'),
+            ),
+            h('input', {
+              className: 'zt-team-input zt-team-search',
+              placeholder: '搜索迭代名称',
+              value: iterFilters.q,
+              onChange: (event) => patchFilters({ q: event.target.value }),
+            }),
+            h('button', { className: 'zt-chip-btn zt-chip-btn-primary', type: 'button', onClick: clearFilters }, '清除筛选'),
+          ),
+          bulkBar,
+          h(
+            'div',
+            { className: 'zt-team-body' },
+            teamIterations.loading && !teamIterations.loaded
+              ? h('div', { className: 'zt-team-loading' }, '正在汇总所有迭代的统计…')
+              : teamIterations.error && !teamIterations.loaded
+                ? h('div', { className: 'zt-team-empty' }, teamIterations.error)
+                : total === 0
+                  ? h('div', { className: 'zt-team-empty' }, '没有符合条件的迭代')
+                  : h(
+                      'table',
+                      { className: 'zt-table zt-table-team zt-iter-table' },
+                      h(
+                        'colgroup',
+                        null,
+                        h('col', { style: { width: '36px' } }),
+                        h('col', { style: { width: '6%' } }),
+                        h('col', { style: { width: '18%' } }),
+                        h('col', { style: { width: '6%' } }),
+                        h('col', { style: { width: '6%' } }),
+                        h('col', { style: { width: '9.5%' } }),
+                        h('col', { style: { width: '9.5%' } }),
+                        h('col', { style: { width: '9%' } }),
+                        h('col', { style: { width: '6%' } }),
+                        h('col', { style: { width: '6%' } }),
+                        h('col', { style: { width: '6%' } }),
+                        h('col', { style: { width: '6%' } }),
+                        h('col', { style: { width: '6%' } }),
+                        h('col', { style: { width: '6%' } }),
+                      ),
+                      h(
+                        'thead',
+                        null,
+                        h(
+                          'tr',
+                          null,
+                          h(
+                            'th',
+                            { className: 'zt-team-th zt-team-col-check' },
+                            h(
+                              'label',
+                              { className: 'zt-team-check', title: '全选当前页' },
+                              h('input', {
+                                type: 'checkbox',
+                                checked: allPageSelected,
+                                disabled: !rows.length,
+                                onChange: (event) => togglePageSelect(pageIds, event.target.checked),
+                              }),
+                            ),
+                          ),
+                          iterTh('id', 'ID', 'zt-iter-col-id'),
+                          iterTh('name', '迭代名称', 'zt-iter-col-name'),
+                          iterTh('status', '状态', 'zt-iter-col-status'),
+                          iterTh('delayed', '是否延期', 'zt-iter-col-delayed'),
+                          iterTh('begin', '开始日期', 'zt-iter-col-date'),
+                          iterTh('end', '结束日期', 'zt-iter-col-date'),
+                          iterTh('project', '所属项目', 'zt-iter-col-project'),
+                          iterTh('storyCount', '需求数', 'zt-iter-col-count'),
+                          iterTh('bugCount', 'BUG数', 'zt-iter-col-count'),
+                          iterTh('taskCount', '任务数', 'zt-iter-col-count'),
+                          iterTh('buildCount', '版本数', 'zt-iter-col-count'),
+                          iterTh('testtaskCount', '测试单', 'zt-iter-col-count'),
+                          iterTh('testreportCount', '测试报告', 'zt-iter-col-count'),
+                        ),
+                      ),
+                      h(
+                        'tbody',
+                        null,
+                        rows.map((item) => {
+                          const checked = iterSelected.includes(item.id);
+                          return h(
+                            'tr',
+                            { key: item.id, className: checked ? 'zt-req-row-selected' : undefined },
+                            h(
+                              'td',
+                              { className: 'zt-team-col-check' },
+                              h(
+                                'label',
+                                { className: 'zt-team-check', title: '选择该迭代' },
+                                h('input', {
+                                  type: 'checkbox',
+                                  checked,
+                                  onChange: (event) => toggleSelect(item.id, event.target.checked),
+                                }),
+                              ),
+                            ),
+                            h('td', { className: 'zt-iter-col-id' }, String(item.id || '')),
+                            h(
+                              'td',
+                              { className: 'zt-iter-col-name', title: item.name },
+                              h(
+                                'div',
+                                { className: 'zt-iter-name-wrap' },
+                                h('a', {
+                                  href: baseUrl + '/execution-view-' + item.id + '.html',
+                                  target: '_blank',
+                                  rel: 'noreferrer noopener',
+                                  title: '在项目视图中查看该迭代的研发需求（按住 ⌘ / Ctrl 点击在禅道中打开）',
+                                  onClick: (event) => {
+                                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                                    event.preventDefault();
+                                    openIterationInProject(item);
+                                  },
+                                }, item.name || '（未命名迭代）'),
+                              ),
+                            ),
+                            h(
+                              'td',
+                              { className: 'zt-iter-col-status' },
+                              h(
+                                'span',
+                                {
+                                  className:
+                                    'zt-tag ' +
+                                    (item.status === 'doing'
+                                      ? 'zt-tag-primary'
+                                      : item.status === 'suspended'
+                                        ? 'zt-tag-warning'
+                                        : 'zt-tag-default'),
+                                },
+                                item.statusText || EXEC_STATUS_TEXT[item.status] || item.status || '—',
+                              ),
+                            ),
+                            h(
+                              'td',
+                              { className: 'zt-iter-col-delayed' },
+                              item.delayed ? h('span', { className: 'zt-iter-delayed-tag' }, '延期') : h('span', { className: 'zt-iter-dash' }, '—'),
+                            ),
+                            h('td', { className: 'zt-iter-col-date' }, item.begin || '—'),
+                            h('td', { className: 'zt-iter-col-date' }, item.end || '—'),
+                            h('td', { className: 'zt-iter-col-project', title: item.projectName || '' }, item.projectName || '—'),
+                            iterCountCell(item, item.storyCount, '需求', 'story'),
+                            iterCountCell(item, item.bugCount, 'BUG', 'bug'),
+                            iterCountCell(item, item.taskCount, '任务', 'task'),
+                            iterCountCell(item, item.buildCount, '版本', 'build'),
+                            iterCountCell(item, item.testtaskCount, '测试单', 'testtask'),
+                            iterCountCell(item, item.testreportCount, '测试报告', 'testreport'),
+                          );
+                        }),
+                      ),
+                    ),
+          ),
+          renderTeamPager({
+            total,
+            page,
+            pageCount,
+            pageSize: iterPageSize,
+            setPage: (next) => {
+              setIterPage(next);
+              setIterSelected([]);
+            },
+            setPageSize: (size) => {
+              setIterPageSize(size);
+              setIterPage(1);
+              setIterSelected([]);
+            },
+          }),
+        );
+      };
+
       const showProjectPane = view === 'list' && layout.leftOpen;
 
       return h(
@@ -8456,7 +11309,7 @@ window.__ModuleLoader__.load({
             // lightsPad = how much of the panel's left edge is under the lights;
             // target content x ≈ 84px, and the collapsed rail eats 48px of that.
             '--zt-pane-head-pad': Math.max(16, 8 + lightsPad) + 'px',
-            '--zt-main-head-pad': Math.max(16, lightsPad - 76) + 'px',
+            '--zt-main-head-pad': Math.max(16, lightsPad - 64) + 'px',
             '--zt-left-w': (showProjectPane ? layout.leftW : 0) + 'px',
           },
           className:
@@ -9115,6 +11968,19 @@ window.__ModuleLoader__.load({
             'button',
             {
               type: 'button',
+              className: 'zt-nav-btn' + (view === 'calendar' ? ' zt-nav-btn-active' : ''),
+              title: '日历',
+              'aria-label': '日历',
+              'aria-pressed': view === 'calendar',
+              onClick: () => switchView('calendar'),
+            },
+            h(GlyphIcon, { name: 'calendar', size: 20 }),
+            h('span', null, '日历'),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
               className: 'zt-nav-btn' + (view === 'list' ? ' zt-nav-btn-active' : ''),
               title: '项目',
               'aria-label': '项目',
@@ -9123,6 +11989,19 @@ window.__ModuleLoader__.load({
             },
             h(GlyphIcon, { name: 'folder', size: 20 }),
             h('span', null, '项目'),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'zt-nav-btn' + (view === 'iterations' ? ' zt-nav-btn-active' : ''),
+              title: '迭代',
+              'aria-label': '迭代',
+              'aria-pressed': view === 'iterations',
+              onClick: () => switchView('iterations'),
+            },
+            h(GlyphIcon, { name: 'clock', size: 20 }),
+            h('span', null, '迭代'),
           ),
           h(
             'button',
@@ -9137,6 +12016,32 @@ window.__ModuleLoader__.load({
             h(GlyphIcon, { name: 'view-list', size: 20 }),
             h('span', null, '任务'),
           ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'zt-nav-btn' + (view === 'stories' ? ' zt-nav-btn-active' : ''),
+              title: '需求',
+              'aria-label': '需求',
+              'aria-pressed': view === 'stories',
+              onClick: () => switchView('stories'),
+            },
+            h(GlyphIcon, { name: 'bookmark', size: 20 }),
+            h('span', null, '需求'),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'zt-nav-btn' + (view === 'bugs' ? ' zt-nav-btn-active' : ''),
+              title: 'BUG',
+              'aria-label': 'BUG',
+              'aria-pressed': view === 'bugs',
+              onClick: () => switchView('bugs'),
+            },
+            h(GlyphIcon, { name: 'bug', size: 20 }),
+            h('span', null, 'BUG'),
+          ),
           view === 'list'
             ? h(
                 'button',
@@ -9145,7 +12050,11 @@ window.__ModuleLoader__.load({
                   className: 'zt-nav-btn zt-nav-collapse',
                   title: layout.leftOpen ? '收起项目/迭代' : '展开项目/迭代',
                   'aria-label': layout.leftOpen ? '收起项目/迭代' : '展开项目/迭代',
-                  onClick: () => setLayout((l) => Object.assign({}, l, { leftOpen: !l.leftOpen })),
+                  onClick: () => setLayout((l) => {
+                    // A manual re-open wins over the auto-fold until the window grows again.
+                    leftFoldSuppressedRef.current = !l.leftOpen;
+                    return Object.assign({}, l, { leftOpen: !l.leftOpen, leftAutoFolded: false });
+                  }),
                 },
                 h(GlyphIcon, { name: layout.leftOpen ? 'chevron-left' : 'chevron-right', size: 18 }),
                 h('span', null, layout.leftOpen ? '收起' : '展开'),
@@ -9159,6 +12068,7 @@ window.__ModuleLoader__.load({
               {
                 className: 'zt-nav-mini',
                 type: 'button',
+                ref: assignBellRef,
                 title: assignEvents.unread ? '指派提醒（' + assignEvents.unread + ' 条未读）' : '指派提醒',
                 'aria-label': '指派提醒',
                 onClick: () => setAssignMenuOpen((v) => !v),
@@ -9182,6 +12092,7 @@ window.__ModuleLoader__.load({
               {
                 className: 'zt-nav-mini' + (updateState.checking ? ' zt-spinning' : ''),
                 type: 'button',
+                ref: updateBtnRef,
                 title: '检查版本更新（当前 ' + PLUGIN_VERSION + '）',
                 'aria-label': '检查版本更新',
                 disabled: updateState.checking,
@@ -9548,7 +12459,7 @@ window.__ModuleLoader__.load({
                 updateState.text
                   ? h(
                       'div',
-                      { className: 'zt-update-pop zt-update-pop-' + (updateState.tone || 'info') },
+                      { className: 'zt-update-pop zt-update-pop-' + (updateState.tone || 'info'), ref: updatePopRef },
                       h('span', { className: 'zt-update-pop-text' }, updateState.text),
                       h(
                         'button',
@@ -9563,7 +12474,6 @@ window.__ModuleLoader__.load({
                       ),
                     )
                   : null,
-                assignMenuOpen ? renderAssignMenu() : null,
               ),
             )
           : null,
@@ -9571,7 +12481,7 @@ window.__ModuleLoader__.load({
         h(
           'main',
           {
-            className: 'zt-main' + (view === 'dashboard' ? ' zt-main-dashboard' : view === 'team' ? ' zt-main-team' : ''),
+            className: 'zt-main' + (view === 'dashboard' || view === 'calendar' ? ' zt-main-dashboard' : view === 'team' ? ' zt-main-team' : view === 'stories' ? ' zt-main-stories' : view === 'bugs' ? ' zt-main-team' : view === 'iterations' ? ' zt-main-iterations' : ''),
             onDoubleClick: (event) => {
               if (view !== 'list' || !['story', 'bug', 'task'].includes(tab) || !selection.executionId) return;
               if (event.target.closest('tr, button, a, input, select, textarea, .zt-main-head, .zt-modal-dialog')) return;
@@ -9592,7 +12502,11 @@ window.__ModuleLoader__.load({
           },
           view === 'dashboard' ? h('div', { className: 'zt-main-dragstrip', 'aria-hidden': true }) : null,
           view === 'dashboard' ? h('div', { className: 'zt-dashboard' }, renderDashboard()) : null,
+          view === 'calendar' ? h('div', { className: 'zt-dashboard' }, h('div', { className: 'zt-dash-inner' }, renderCalendarView())) : null,
           view === 'team' ? h('div', { className: 'zt-team-wrap' }, renderTeamTasks()) : null,
+          view === 'stories' ? h('div', { className: 'zt-team-wrap' }, renderRequirements()) : null,
+          view === 'bugs' ? h('div', { className: 'zt-team-wrap' }, renderBugs()) : null,
+          view === 'iterations' ? h('div', { className: 'zt-team-wrap' }, renderIterations()) : null,
           h(
             'div',
             { className: 'zt-main-head' },
@@ -10286,6 +13200,7 @@ window.__ModuleLoader__.load({
             )
           : null,
         cellPopup,
+        calendarTaskPopup,
         calendarStatusPopup,
         actionError ? h('div', { className: 'zt-toast' }, actionError) : null,
       );
@@ -10724,6 +13639,7 @@ window.__ModuleLoader__.load({
 --td-success-color:#2ba471;--td-success-color-hover:#56c08d;--td-success-color-focus:#c6f3d7;--td-success-color-disabled:#92dab2;--td-success-color-light:#e3f9e9;
 --td-warning-color:#e37318;--td-warning-color-hover:#fa9550;--td-warning-color-focus:#ffd9c2;--td-warning-color-disabled:#ffb98c;--td-warning-color-light:#fff1e9;
 --td-error-color:#d54941;--td-error-color-hover:#f6685d;--td-error-color-focus:#ffd8d2;--td-error-color-disabled:#ffb9b0;--td-error-color-light:#fff0ed;
+--zt-ai-c-story:#8fa6b2;--zt-ai-c-bug:#c08a84;--zt-ai-c-task:#9caf94;
 --td-text-color-primary:rgba(0,0,0,.9);--td-text-color-secondary:rgba(0,0,0,.6);--td-text-color-placeholder:rgba(0,0,0,.4);--td-text-color-disabled:rgba(0,0,0,.26);--td-text-color-anti:#fff;--td-text-color-brand:#0052d9;
 --td-bg-color-page:#eee;--td-bg-color-container:#fff;--td-bg-color-container-hover:#f3f3f3;--td-bg-color-container-active:#e8e8e8;
 --td-bg-color-secondarycontainer:#f3f3f3;--td-bg-color-secondarycontainer-hover:#eee;
@@ -10742,7 +13658,7 @@ window.__ModuleLoader__.load({
 }
 
 body[data-ds-dark-theme] .zt-root .zt-main,body[data-ds-dark-theme] .zt-root .zt-table-wrap,body[data-ds-dark-theme] .zt-root .zt-table th{background:#242424}
-body[data-ds-dark-theme] .zt-root{--zt-card-bg:#1e2a3b;--zt-card-border:#33445c;--zt-card-primary-bg:#253549;
+body[data-ds-dark-theme] .zt-root{--zt-ai-c-story:#9db2bd;--zt-ai-c-bug:#c99a93;--zt-ai-c-task:#a8bc9f;--zt-card-bg:#1e2a3b;--zt-card-border:#33445c;--zt-card-primary-bg:#253549;
 --td-brand-color:#4582e6;--td-brand-color-hover:#2667d4;--td-brand-color-focus:#173463;--td-brand-color-active:#699ef5;--td-brand-color-disabled:#143975;--td-brand-color-light:#1b2f51;--td-brand-color-light-hover:#173463;
 --td-success-color:#059465;--td-success-color-hover:#0d7a55;--td-success-color-focus:#1a4230;--td-success-color-disabled:#17533d;--td-success-color-light:#193a2a;
 --td-warning-color:#cf6e2d;--td-warning-color-hover:#a75d2b;--td-warning-color-focus:#582f21;--td-warning-color-disabled:#733c23;--td-warning-color-light:#4f2a1d;
@@ -10762,25 +13678,25 @@ body[data-ds-dark-theme] .zt-root{--zt-card-bg:#1e2a3b;--zt-card-border:#33445c;
 .zt-root *,.zt-root *:before,.zt-root *:after{box-sizing:border-box}
 .zt-pane{display:flex;flex:0 0 auto;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--td-bg-color-container)}
 .zt-left{position:relative;background:var(--dsw-specific-sidebar-fill,var(--td-bg-color-secondarycontainer))}
-.zt-nav{flex:0 0 76px;width:76px;display:flex;flex-direction:column;align-items:center;gap:4px;padding:12px 0 14px;background:#2f7cf6;z-index:2;user-select:none;-webkit-app-region:no-drag}
+.zt-nav{flex:0 0 64px;width:64px;display:flex;flex-direction:column;align-items:center;gap:4px;padding:12px 0 14px;background:linear-gradient(180deg,#2f7cf6,#245fd6);z-index:2;user-select:none;-webkit-app-region:no-drag}
 .zt-under-lights .zt-nav{padding-top:57px}
 .zt-nav-spacer{flex:0 0 60px;width:60px;height:60px}
-.zt-nav-btn{width:60px;height:60px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;border:0;border-radius:12px;background:transparent;color:rgba(255,255,255,.86);font:500 11px/1 var(--td-font-family);cursor:pointer;transition:background-color .15s,color .15s}
+.zt-nav-btn{width:54px;height:56px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;border:0;border-radius:12px;background:transparent;color:rgba(255,255,255,.86);font:500 11px/1 var(--td-font-family);cursor:pointer;transition:background-color .15s,color .15s}
 .zt-nav-btn:hover{background:rgba(255,255,255,.16);color:#fff}
-.zt-nav-btn-active,.zt-nav-btn-active:hover{background:#fff;color:#2f7cf6}
+.zt-nav-btn-active,.zt-nav-btn-active:hover{background:#fff;color:var(--td-brand-color)}
 .zt-nav-foot{margin-top:auto;display:flex;flex-direction:column;align-items:center;gap:2px;width:100%;padding:6px 0 2px;position:relative}
 .zt-nav-mini{position:relative;width:38px;height:30px;display:flex;align-items:center;justify-content:center;padding:0;border:0;border-radius:9px;background:transparent;color:rgba(255,255,255,.82);cursor:pointer;transition:background-color .15s,color .15s}
 .zt-nav-mini:hover{background:rgba(255,255,255,.16);color:#fff}
 .zt-nav-mini:disabled{opacity:.55;cursor:default}
 .zt-nav-mini.zt-spinning svg{animation:zt-spin .9s linear infinite}
-.zt-nav-mini .zt-bell-dot{top:4px;right:5px;box-shadow:0 0 0 1.5px #2f7cf6}
+.zt-nav-mini .zt-bell-dot{top:4px;right:5px;box-shadow:0 0 0 1.5px var(--td-brand-color)}
 .zt-nav-mini .zt-update-dot{position:absolute;top:4px;right:5px}
 .zt-nav-version{font-size:9px;line-height:1;color:rgba(255,255,255,.55);letter-spacing:.2px;user-select:none}
 .zt-nav-foot .zt-update-pop{left:calc(100% + 10px);right:auto;bottom:6px;width:250px}
 .zt-nav-foot .zt-assign-menu{left:calc(100% + 10px);right:auto;bottom:6px;width:300px;max-width:calc(100vw - 100px)}
 .zt-nav-collapse{height:52px;margin-top:40px}
-body[data-ds-dark-theme] .zt-root .zt-nav{background:#245fd6}
-body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .zt-root .zt-nav-btn-active:hover{background:#fff;color:#245fd6}
+body[data-ds-dark-theme] .zt-root .zt-nav{background:linear-gradient(180deg,#2f7cf6,#245fd6)}
+body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .zt-root .zt-nav-btn-active:hover{background:#fff;color:var(--td-brand-color)}
 .zt-main{position:relative;flex:1 1 0;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--td-bg-color-container);container-type:inline-size}
 .zt-main-dragstrip{position:absolute;left:0;right:0;top:0;height:14px;z-index:6;-webkit-app-region:drag}
 .zt-split{flex:0 0 8px;width:8px;cursor:col-resize;background:transparent;position:relative;z-index:2}
@@ -10793,8 +13709,16 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-mac .zt-rail{padding-top:0}
 .zt-under-lights .zt-left .zt-pane-head{padding-left:var(--zt-pane-head-pad,16px)}
 .zt-under-lights.zt-left-closed .zt-main-head{padding-left:var(--zt-main-head-pad,16px)}
-:is(html,body):has([data-sidebar-collapsed]) .zt-root.zt-left-closed .zt-main-head .zt-tabs,:is(html,body):has([data-sidebar-collapsed]) .zt-root.zt-left-closed .zt-team-head .zt-tabs{margin-left:100px}
-:is(html,body):has([data-sidebar-collapsed]) .zt-root .zt-dash-title-wrap,:is(html,body):has([data-sidebar-collapsed]) .zt-root .zt-main-head .zt-tabs,:is(html,body):has([data-sidebar-collapsed]) .zt-root .zt-team-head .zt-team-title-wrap,:is(html,body):has([data-sidebar-collapsed]) .zt-root .zt-tree-filter-label{margin-left:100px}
+/* DSH collapsed: all view headings share one shift. New views must use
+   .zt-main-head .zt-tabs (tab headers) or .zt-team-title-wrap (view header)
+   so they inherit this rule automatically. */
+:is(html,body):has([data-sidebar-collapsed]) .zt-root{--zt-dsh-heading-shift:100px}
+:is(html,body):has([data-sidebar-collapsed]) .zt-root .zt-tree-filter-label{margin-left:var(--zt-dsh-heading-shift,100px)}
+:is(html,body):has([data-sidebar-collapsed]) .zt-root .zt-dash-title-wrap,
+:is(html,body):has([data-sidebar-collapsed]) .zt-root .zt-main .zt-team-title-wrap,
+/* 项目视图的 tab 行只有左树收起、它才真的落在信号灯底下时才需要位移；
+   左树展开时它已在中间列里，再右移就是凭空的空白。 */
+:is(html,body):has([data-sidebar-collapsed]) .zt-root.zt-left-closed .zt-main-head .zt-tabs{margin-left:var(--zt-dsh-heading-shift,100px)}
 .zt-pane-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 8px 0 16px;border-bottom:1px solid var(--td-component-stroke);height:48px;min-height:48px;min-width:0;-webkit-app-region:drag}
 .zt-pane-title{font:var(--td-font-title-small);color:var(--td-text-color-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;transition:max-width .22s cubic-bezier(.4,0,.2,1),opacity .12s linear}
 .zt-head-actions{display:flex;align-items:center;gap:4px;margin-left:auto;-webkit-app-region:no-drag}
@@ -10914,19 +13838,74 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-view-btn:hover{color:var(--td-text-color-primary)}
 .zt-view-btn-active{background:var(--td-brand-color-light);color:var(--td-text-color-brand);font-weight:500}
 .zt-main-dashboard .zt-main-head,.zt-main-dashboard .zt-table-wrap{display:none}
-.zt-main-team .zt-main-head,.zt-main-team .zt-table-wrap{display:none}
-.zt-main-team{overflow:hidden}
+.zt-main-team .zt-main-head,.zt-main-team .zt-table-wrap,.zt-main-stories .zt-main-head,.zt-main-stories .zt-table-wrap,.zt-main-iterations .zt-main-head,.zt-main-iterations .zt-table-wrap{display:none}
+.zt-main-team,.zt-main-stories,.zt-main-iterations{overflow:hidden}
+.zt-req-heading{display:flex;align-items:baseline;gap:10px;min-width:0;padding:8px 0 4px}
+.zt-req-title{font-size:14px;font-weight:600;line-height:20px;color:var(--td-text-color-primary);white-space:nowrap}
+.zt-req-count{font-size:12px;line-height:18px;color:var(--td-text-color-placeholder);white-space:nowrap}
+.zt-req-card{width:220px;flex:0 1 220px}
+.zt-req-table,.zt-table.zt-req-table,.zt-table.zt-table-team.zt-req-table{min-width:760px;table-layout:fixed}
+.zt-iter-table,.zt-table.zt-iter-table,.zt-table.zt-table-team.zt-iter-table{min-width:1120px;table-layout:fixed}
+.zt-iter-table td{vertical-align:middle}
+.zt-iter-name-wrap{display:flex;align-items:center;gap:6px;min-width:0}
+.zt-iter-col-status{width:6%;white-space:nowrap}
+.zt-iter-col-id{font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--td-text-color-secondary)}
+.zt-iter-name-wrap a{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--td-text-color-primary);text-decoration:none}
+.zt-iter-name-wrap a:hover{color:var(--td-brand-color);text-decoration:none}
+.zt-iter-name-wrap .zt-tag{flex:0 0 auto;font-size:10px;padding:1px 5px}
+.zt-iter-col-name{width:18%}
+.zt-iter-col-delayed{width:6%;text-align:center}
+.zt-iter-col-date{width:9.5%;white-space:nowrap;color:var(--td-text-color-secondary)}
+.zt-iter-col-project{width:9%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--td-text-color-secondary)}
+.zt-iter-col-count{width:7%;text-align:center;white-space:nowrap;font-variant-numeric:tabular-nums}
+.zt-iter-count-link{font:inherit;font-variant-numeric:tabular-nums;color:var(--td-text-color-primary);background:none;border:0;padding:0 4px;border-radius:4px;cursor:pointer;text-decoration:none;line-height:inherit}
+.zt-iter-count-link:hover{color:var(--td-brand-color);background:var(--td-bg-color-container-hover);text-decoration:underline}
+.zt-iter-count-link:focus-visible{outline:2px solid var(--td-brand-color-focus);outline-offset:1px}
+.zt-iter-delayed-tag{display:inline-flex;align-items:center;justify-content:center;height:20px;padding:0 6px;border-radius:4px;background:#e34d59;color:#fff;font-size:12px;line-height:1;white-space:nowrap}
+.zt-iter-dash{color:var(--td-text-color-placeholder)}
+.zt-iter-cards{display:flex;gap:12px;flex-wrap:wrap}
+.zt-iter-card{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:180px;padding:13px 16px;border:1px solid var(--td-component-stroke);border-radius:12px;background:var(--td-bg-color-container);cursor:pointer;text-align:left;transition:border-color .15s,box-shadow .15s}
+.zt-iter-card:hover{border-color:var(--td-brand-color);box-shadow:0 2px 10px rgba(15,23,42,.06)}
+.zt-iter-card-active{border-color:var(--td-brand-color);background:var(--td-brand-color-light)}
+.zt-iter-card-label{font-size:12px;color:var(--td-text-color-secondary)}
+.zt-iter-card-value{font-size:26px;font-weight:600;line-height:1.1;color:var(--td-brand-color)}
+.zt-iter-card-delayed .zt-iter-card-value{color:var(--td-error-color)}
+.zt-iter-card-value-alert{font-weight:700}
+.zt-iter-card-hint{font-size:11px;color:var(--td-text-color-placeholder)}
+.zt-iter-bulk{padding-top:7px;padding-bottom:7px}
+.zt-req-table .zt-req-col-name{min-width:0}
+.zt-req-table .zt-req-col-id{white-space:nowrap;color:var(--td-text-color-secondary)}
+.zt-req-table td{vertical-align:middle}
+.zt-req-table td.zt-req-col-name a{display:block;color:var(--td-text-color-primary);line-height:20px;white-space:normal;word-break:break-word}
+.zt-req-table td.zt-req-col-name a:hover{color:var(--td-brand-color)}
+.zt-req-table tr.zt-req-row-selected{background:var(--td-brand-color-light)}
+.zt-req-cell-btn{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
+.zt-req-bulk .zt-team-bulk-select{min-width:112px}
+.zt-req-popup-task{padding:4px 8px 6px;font-size:12px;line-height:18px;color:var(--td-text-color-primary);word-break:break-word}
+.zt-popup.zt-req-popup{max-height:min(580px,calc(100vh - 16px));overflow-y:auto}
+.zt-req-iters{display:flex;flex-direction:column;gap:2px;font-size:12px;line-height:18px;color:var(--td-text-color-secondary);white-space:normal;word-break:break-word}
+.zt-req-iter{display:flex;align-items:center;gap:6px;min-width:0}
+.zt-req-iter-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.zt-req-delayed{flex:none;background:#e34d59;color:#fff;font-size:10px;line-height:16px;padding:0 5px;border-radius:3px;font-weight:500}
 .zt-team-wrap{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--td-bg-color-container);overflow:hidden}
 .zt-team{flex:1;min-height:0;display:flex;flex-direction:column;padding:0;gap:0;min-width:0}
 .zt-team-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;flex:0 0 auto;padding:0 16px 6px;border-bottom:1px solid var(--td-component-stroke);-webkit-app-region:drag}
 .zt-team-head .zt-tabs,.zt-team-head .zt-team-actions,.zt-team-head button,.zt-team-head select,.zt-team-head a{-webkit-app-region:no-drag}
 .zt-team-title-wrap{display:flex;align-items:stretch;min-width:0}
+.zt-team-back{align-self:center;margin-left:12px;white-space:nowrap}
+.zt-table.zt-table-team.zt-bug-table{min-width:0}
+.zt-bug-col-exec{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.zt-bug-col-resolved{white-space:nowrap;font-variant-numeric:tabular-nums}
+.zt-bug-range-label{min-width:auto;margin-left:4px}
+.zt-bug-range-sep{color:var(--td-text-color-placeholder)}
+.zt-bug-date{width:136px}
+.zt-bug-search{width:200px;flex:1 1 160px;min-width:140px}
 .zt-team-actions{display:flex;align-items:center;gap:8px;flex:0 0 auto;margin-left:auto}
 .zt-team-export{height:30px;padding:0 14px;font-size:12px}
 .zt-team-new{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 12px;font-size:12px;white-space:nowrap}
 .zt-team-new svg{flex:0 0 auto}
 .zt-team-filters{display:flex;align-items:center;flex-wrap:wrap;gap:8px;flex:0 0 auto;margin:0;padding:10px 16px;border:0;border-bottom:1px solid var(--td-component-stroke);border-radius:0;background:transparent}
-.zt-team-filter-label{font-size:12px;line-height:18px;color:var(--td-text-color-secondary);white-space:nowrap}
+.zt-team-filter-label{min-width:84px;font-size:12px;line-height:18px;color:var(--td-text-color-secondary);white-space:nowrap}
 .zt-team-input{box-sizing:border-box;height:30px;min-height:30px;padding:0 8px;border:1px solid var(--td-component-stroke);border-radius:6px;background:var(--td-bg-color-container);color:var(--td-text-color-primary);font-size:12px;line-height:28px;outline:none}
 .zt-team-input:focus{border-color:var(--td-brand-color)}
 .zt-team-select{width:128px;flex:0 0 auto}
@@ -10955,20 +13934,27 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-team-overview-title{font-size:13px;font-weight:600;color:var(--td-text-color-primary)}
 .zt-team-overview-hint{font-size:11px;color:var(--td-text-color-placeholder)}
 .zt-team-cards{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:12px;align-items:stretch}
-.zt-team-card{flex:0 1 240px;width:240px;max-width:100%;min-width:0}
+.zt-team-card{flex:0 1 360px;width:360px;max-width:100%;min-width:0}
+.zt-req-card{flex:0 1 220px;width:220px}
 .zt-team-card{position:relative;display:flex;flex-direction:column;gap:6px;min-width:0;min-height:112px;padding:14px 18px 12px 20px;border:1px solid var(--td-component-stroke);border-radius:16px;background:var(--td-bg-color-container);box-shadow:0 2px 8px rgba(0,0,0,.06);transition:box-shadow .2s,border-color .2s,transform .2s}
-.zt-team-card::before{content:'';position:absolute;left:0;top:14px;bottom:14px;width:3px;border-radius:0 3px 3px 0;background:var(--zt-card-accent,#2f7cf6)}
+.zt-team-card::before{content:'';position:absolute;left:0;top:14px;bottom:14px;width:3px;border-radius:0 3px 3px 0;background:var(--zt-card-accent,var(--td-brand-color))}
 .zt-team-card:hover{box-shadow:0 6px 16px rgba(0,0,0,.12);border-color:var(--td-border-level-2-color);transform:translateY(-1px)}
 .zt-team-card-name{font-size:13px;line-height:18px;color:var(--td-text-color-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .zt-team-card-metrics{display:flex;align-items:flex-end;justify-content:space-between;gap:6px;margin-top:2px;width:100%}
 .zt-team-card-metric{display:flex;flex:1 1 0;flex-direction:column;align-items:flex-start;gap:2px;padding:0;border:0;background:transparent;font:inherit;text-align:left;cursor:pointer;border-radius:4px;min-width:0}
 .zt-team-card > .zt-team-card-metric{width:100%;align-items:center}
+.zt-team-card:not(.zt-req-card){justify-content:center}
+.zt-team-card:not(.zt-req-card) .zt-team-card-metrics{flex:1;align-items:stretch}
+.zt-team-card:not(.zt-req-card) .zt-team-card-metric{align-items:center;justify-content:center;text-align:center}
+.zt-team-card:not(.zt-req-card) > .zt-team-card-metric{flex:1;justify-content:center;align-items:center;text-align:center}
 .zt-team-card-metric:hover .zt-team-card-value{text-decoration:underline}
 .zt-team-card-value{font-size:26px;line-height:32px;font-weight:600;color:var(--td-text-color-primary)}
-.zt-team-card-value-todo{color:#2f7cf6}
+.zt-team-card-value-todo{color:var(--td-brand-color)}
 .zt-team-card-value-done{color:#2ba471}
 .zt-team-card-value-overdue{color:#e34d59}
 .zt-team-card-value-today{color:#ed7b2f}
+.zt-team-card-value-today-done{color:#0f8f6f}
+.zt-team-card-value.zt-team-card-value-zero{color:#2ba471}
 .zt-team-date-today{display:inline-block;padding:2px 8px;border-radius:4px;background:#ed7b2f;color:#fff;font-weight:600;line-height:18px}
 .zt-team-card-label{font-size:12px;line-height:16px;color:var(--td-text-color-placeholder);white-space:nowrap}
 .zt-team-overview-empty{padding:18px 0;text-align:center;color:var(--td-text-color-placeholder);font-size:12px}
@@ -10976,6 +13962,7 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-team-body{flex:1;min-height:0;overflow:auto;border:0;border-radius:0;background:var(--td-bg-color-container)}
 .zt-team-loading,.zt-team-empty{display:flex;align-items:center;justify-content:center;height:100%;min-height:160px;color:var(--td-text-color-placeholder);font-size:13px}
 .zt-table.zt-table-team{table-layout:fixed;min-width:860px}
+.zt-table.zt-table-team .zt-team-col-resolved{white-space:nowrap}
 .zt-table-team .zt-team-col-title a{color:var(--td-text-color-primary);text-decoration:none}
 .zt-table-team .zt-team-col-title a:hover{color:var(--td-text-color-brand);text-decoration:underline}
 .zt-table-team tbody tr{cursor:default}
@@ -11004,11 +13991,112 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-dash-top .zt-icon-btn{-webkit-app-region:no-drag}
 .zt-dash-title{font-size:18px;font-weight:600;color:var(--td-text-color-primary)}
 .zt-dash-sub{margin-top:4px;font-size:12px;color:var(--td-text-color-secondary)}
+.zt-dash-range{margin-left:4px;font-size:12px;font-weight:400;color:var(--td-text-color-placeholder);font-variant-numeric:tabular-nums}
 .zt-dash-error{margin-top:2px;padding:10px 14px;border:1px solid var(--td-error-color-3, #ffd3d0);border-radius:var(--td-radius-default,6px);background:var(--td-error-color-1, #fff0ef);color:var(--td-error-color);font-size:12px}
 .zt-dash-loading{padding:28px 0;color:var(--td-text-color-secondary);font-size:13px}
 .zt-dash-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+/* 仪表盘顶部：数字探索小助理（左气泡 / 右形象） */
+.zt-ai-hero{display:flex;align-items:flex-end;gap:16px;min-width:0}
+.zt-ai-bubbles{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:10px}
+.zt-ai-bubbles > .zt-ai-bubble{flex:0 0 auto}
+.zt-ai-greet-row{display:flex;align-items:baseline;gap:12px;min-height:24px;margin:0 0 2px}
+.zt-ai-greet-row .zt-ai-bubble-line{margin:0}
+.zt-ai-mood-inline{flex:1 1 0;min-width:0;font-size:12.5px;line-height:1.6;color:var(--td-text-color-secondary);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.zt-ai-mood-inline-on{color:var(--td-text-color-secondary);opacity:.95}
+.zt-ai-bubble{position:relative;flex:1 1 auto;min-width:0;background:var(--td-bg-color-container);border:1px solid var(--td-brand-color);border-radius:14px;padding:16px 18px;box-shadow:0 2px 8px rgba(0,0,0,.06);animation:zt-ai-breathe 4.2s ease-in-out infinite}
+@keyframes zt-ai-breathe{
+  0%,100%{border-color:color-mix(in srgb,var(--td-brand-color) 42%,transparent);box-shadow:0 2px 8px rgba(0,0,0,.06),0 0 10px 0 color-mix(in srgb,var(--td-brand-color) 16%,transparent)}
+  50%{border-color:color-mix(in srgb,var(--td-brand-color) 88%,transparent);box-shadow:0 2px 8px rgba(0,0,0,.06),0 0 0 1px color-mix(in srgb,var(--td-brand-color) 22%,transparent),0 0 26px 3px color-mix(in srgb,var(--td-brand-color) 42%,transparent)}
+}
+@media (prefers-reduced-motion:reduce){.zt-ai-bubble{animation:none;border-color:var(--td-brand-color)}}
+.zt-ai-bubble::after{content:'';position:absolute;right:-7px;bottom:30px;width:12px;height:12px;background:var(--td-bg-color-container);border-right:1px solid color-mix(in srgb,var(--td-brand-color) 65%,transparent);border-bottom:1px solid color-mix(in srgb,var(--td-brand-color) 65%,transparent);transform:rotate(-45deg)}
+.zt-ai-bubble-line{margin:0 0 8px;font-size:13.5px;line-height:1.75;color:var(--td-text-color-secondary);font-weight:500}
+.zt-ai-bubble-line:last-of-type{margin-bottom:0}
+.zt-ai-bubble-strong{font-size:16px;font-weight:700;color:var(--td-text-color-primary)}
+.zt-ai-bubble-chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.zt-ai-chip{display:inline-flex;align-items:baseline;gap:6px;padding:3px 10px;border-radius:var(--td-radius-round,999px);background:var(--td-bg-color-secondarycontainer)}
+.zt-ai-chip-link{border:1px solid transparent;font:inherit;color:inherit;cursor:pointer;transition:background .18s,border-color .18s,box-shadow .18s}
+.zt-ai-chip-link:hover{background:var(--td-brand-color-light);border-color:color-mix(in srgb,var(--td-brand-color) 45%,transparent);box-shadow:0 0 0 1px color-mix(in srgb,var(--td-brand-color) 12%,transparent)}
+.zt-ai-chip-link:hover .zt-ai-chip-label,.zt-ai-chip-link:hover .zt-ai-chip-value{color:var(--td-text-color-brand)}
+.zt-ai-chip-link:focus-visible{outline:2px solid var(--td-brand-color-focus);outline-offset:1px}
+.zt-ai-chip-label{font-size:11px;color:var(--td-text-color-secondary)}
+.zt-ai-chip-value{font-size:13px;font-weight:700;color:var(--td-text-color-primary);font-variant-numeric:tabular-nums}
+.zt-ai-chip-alert{color:var(--td-error-color)}
+.zt-ai-tone-alert{color:var(--td-error-color);font-weight:700}
+.zt-ai-inline-link{font:inherit;padding:0;margin:0 1px;border:0;background:none;color:var(--td-text-color-brand);font-weight:600;cursor:pointer}
+.zt-ai-inline-link:hover{color:var(--td-brand-color-hover);text-decoration:underline}
+.zt-ai-inline-link.zt-ai-tone-alert{color:var(--td-error-color)}
+.zt-ai-inline-link.zt-ai-tone-alert:hover{color:var(--td-error-color);text-decoration:underline}
+.zt-ai-inline-link:focus-visible{outline:2px solid var(--td-brand-color-focus);outline-offset:1px;border-radius:3px}
+.zt-ai-face{flex:0 0 auto;width:140px;display:flex;justify-content:flex-end;align-items:flex-end;cursor:pointer;border-radius:16px;transition:transform .18s ease,filter .18s ease}
+.zt-ai-face:hover{transform:translateY(-2px);filter:brightness(1.03)}
+.zt-ai-face:active{transform:translateY(0) scale(.985)}
+.zt-ai-face:focus-visible{outline:2px solid var(--td-brand-color-focus);outline-offset:2px}
+.zt-ai-reminder{display:flex;align-items:flex-start;gap:7px;margin:2px 0 10px;padding:9px 12px;border-radius:12px;background:var(--td-brand-color-light);border:1px solid color-mix(in srgb,var(--td-brand-color) 24%,transparent);font-size:13.5px;line-height:1.7;color:var(--td-text-color-primary)}
+.zt-ai-reminder svg{flex:0 0 auto;margin-top:4px;color:var(--td-text-color-brand)}
+.zt-ai-reminder-text{min-width:0}
+.zt-ai-face-img{display:block;width:100%;height:auto;user-select:none;-webkit-user-drag:none}
+/* 两张柱状图：纯 CSS，避免引入图表库 */
+.zt-ai-charts{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.zt-burn-wrap{display:flex;flex-direction:column;gap:10px}
+.zt-burn-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.zt-burn-title{margin:0;font-size:13px;font-weight:600;color:var(--td-text-color-primary)}
+.zt-burn-tabs{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.zt-burn-tab{height:26px;padding:0 10px;font-size:12px;color:var(--td-text-color-secondary);background:var(--td-bg-color-secondarycontainer);border:1px solid transparent}
+.zt-burn-tab-active{color:var(--td-text-color-brand);background:var(--td-brand-color-light);border-color:color-mix(in srgb,var(--td-brand-color) 34%,transparent)}
+.zt-burn-dates{display:flex;align-items:center;gap:6px;margin-left:auto}
+.zt-burn-date{height:28px;width:140px;font-size:12px;padding:0 8px}
+.zt-burn-sep{color:var(--td-text-color-placeholder);font-size:12px}
+.zt-burn-empty{padding:22px 0;text-align:center;font-size:12px;color:var(--td-text-color-placeholder);border:1px dashed var(--td-component-stroke);border-radius:14px}
+.zt-burn{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px}
+.zt-burn-svg{width:100%;height:auto;display:block;overflow:visible}
+.zt-burn-line{fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.zt-burn-area{opacity:.10;stroke:none}
+.zt-burn-ideal{fill:none;stroke:var(--td-component-stroke);stroke-width:1;stroke-dasharray:3 3}
+.zt-burn-dot{stroke:var(--td-bg-color-container);stroke-width:1.5}
+.zt-burn-value{font-size:10px;font-weight:600;fill:var(--td-text-color-secondary);font-variant-numeric:tabular-nums}
+.zt-burn-axis{font-size:9px;fill:var(--td-text-color-placeholder)}
+.zt-burn-num{font-size:12px;font-weight:600;color:var(--td-text-color-secondary);font-variant-numeric:tabular-nums;white-space:nowrap}
+.zt-ai-chart{display:flex;flex-direction:column;gap:10px;min-width:0;padding:14px 16px 10px;border:1px solid var(--td-component-stroke);border-radius:16px;background:var(--td-bg-color-container);box-shadow:0 2px 8px rgba(0,0,0,.06)}
+.zt-ai-chart-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.zt-ai-chart-title{margin:0;font-size:13px;font-weight:600;color:var(--td-text-color-primary)}
+.zt-ai-chart-hint{display:block;margin-top:2px;font-size:11px;color:var(--td-text-color-placeholder)}
+.zt-ai-legend{display:flex;flex-wrap:wrap;gap:10px}
+.zt-ai-legend-item{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--td-text-color-secondary)}
+.zt-ai-legend-dot{width:8px;height:8px;border-radius:2px}
+.zt-ai-bars{display:flex;align-items:flex-end;gap:14px;height:176px;padding:6px 2px 0;overflow-x:auto;overflow-y:hidden}
+.zt-ai-group{display:flex;flex-direction:column;align-items:center;gap:6px;flex:0 0 auto;min-width:54px}
+.zt-ai-group-bars{display:flex;align-items:flex-end;justify-content:center;gap:3px;height:140px;width:100%}
+.zt-ai-bar-slot{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:2px;height:100%;width:14px}
+.zt-ai-bar{width:100%;min-height:2px;border-radius:4px 4px 0 0;transition:opacity .15s}
+.zt-ai-bar-slot:hover .zt-ai-bar{opacity:.78}
+.zt-ai-bar-story{background:var(--zt-ai-c-story,#8fa6b2)}
+.zt-ai-bar-bug{background:var(--zt-ai-c-bug,#c08a84)}
+.zt-ai-bar-task{background:var(--zt-ai-c-task,#9caf94)}
+.zt-ai-bar-empty{background:var(--td-component-stroke)}
+.zt-ai-bar-num{font-size:10px;line-height:1;color:var(--td-text-color-secondary);font-variant-numeric:tabular-nums}
+.zt-ai-group-label{max-width:84px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--td-text-color-secondary)}
+.zt-ai-chart-empty{margin:26px 0;text-align:center;font-size:12px;color:var(--td-text-color-placeholder)}
+@media (max-width:900px){.zt-ai-face{width:104px}.zt-ai-hero{gap:10px}.zt-ai-bubble{padding:12px 14px}}
 .zt-dash-card{position:relative;border:1px solid var(--td-component-stroke);border-radius:16px;background:var(--td-bg-color-container);padding:16px 18px 16px 20px;display:flex;flex-direction:column;gap:8px;min-width:0;box-shadow:0 2px 8px rgba(0,0,0,.06);transition:box-shadow .2s,border-color .2s,transform .2s}
 .zt-dash-card:hover{box-shadow:0 6px 16px rgba(0,0,0,.12);border-color:var(--td-border-level-2-color);transform:translateY(-1px)}
+.zt-dash-card[draggable="true"]{cursor:grab;user-select:none}
+.zt-dash-card[draggable="true"]:active{cursor:grabbing}
+.zt-dash-card.zt-dash-dragging,.zt-dash-list.zt-dash-dragging{opacity:.55}
+.zt-dash-drop-target{outline:2px solid var(--td-brand-color);outline-offset:2px}
+.zt-dash-list{position:relative}
+.zt-dash-list[draggable="true"]{cursor:grab;user-select:none}
+.zt-dash-list[draggable="true"]:active{cursor:grabbing}
+.zt-dash-list-head{cursor:grab;user-select:none}
+.zt-dash-list-head:active{cursor:grabbing}
+.zt-dash-grip{flex:0 0 auto;width:8px;height:14px;margin-right:1px;opacity:.7;background-image:radial-gradient(circle,currentColor 1px,transparent 1.2px);background-size:4px 4px;background-repeat:repeat;background-position:0 0}
+.zt-dash-panel{min-width:0}
+.zt-dash-panel.zt-dash-dragging{opacity:.55}
+.zt-dash-panel.zt-dash-drop-target{outline:2px solid var(--td-brand-color);outline-offset:2px}
+.zt-dash-panel-handle{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:16px;height:20px;align-self:center;color:inherit;cursor:grab;opacity:.8}
+.zt-dash-panel-handle:hover{opacity:1}
+.zt-dash-panel-handle:active{cursor:grabbing}
+.zt-dash-panel-handle .zt-dash-grip{width:8px;height:14px;margin:0;color:inherit;opacity:.9}
 .zt-dash-card::before{content:'';position:absolute;left:0;top:16px;bottom:16px;width:3px;border-radius:0 3px 3px 0;background:var(--td-brand-color)}
 .zt-dash-card-bug::before{background:var(--td-error-color)}
 .zt-dash-card-task::before{background:var(--td-warning-color)}
@@ -11027,7 +14115,7 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-dash-overdue-badge{position:absolute;top:14px;right:16px;padding:1px 8px;border-radius:10px;background:#e34d59;color:#fff;font-size:11px;line-height:18px;font-weight:500;z-index:1}
 .zt-dash-row-overdue{flex:0 0 auto;color:#e34d59;font-size:12px;font-weight:600;line-height:18px}
 .zt-dash-row-dot{flex:0 0 auto;width:5px;height:5px;border-radius:50%;background:var(--td-brand-color)}
-.zt-dash-dot-story{background:#2f7cf6}
+.zt-dash-dot-story{background:var(--td-brand-color)}
 .zt-dash-dot-bug{background:#e34d59}
 .zt-dash-dot-task{background:#ed7b2f}
 .zt-dash-row:hover{background:var(--td-bg-color-container-hover)}
@@ -11069,7 +14157,7 @@ body[data-ds-dark-theme] .zt-quick-add-input{border-color:rgba(255,255,255,.18)}
 .zt-cal-mode{display:inline-flex;gap:2px;padding:2px;border:1px solid rgba(255,255,255,.45);border-radius:var(--td-radius-round,999px);background:rgba(255,255,255,.12)}
 .zt-cal-mode-btn{height:24px;padding:0 10px;border:0;border-radius:var(--td-radius-round,999px);background:transparent;color:rgba(255,255,255,.9);cursor:pointer;font-size:12px;line-height:24px;white-space:nowrap;transition:background-color .15s,color .15s}
 .zt-cal-mode-btn:hover{background:rgba(255,255,255,.18);color:#fff}
-.zt-cal-mode-btn-active{background:#fff;color:#2f7cf6;font-weight:500}
+.zt-cal-mode-btn-active{background:#fff;color:var(--td-brand-color);font-weight:500}
 .zt-cal-month{min-width:104px;padding:0 4px;text-align:center;font-size:13px;font-weight:500;color:#fff;font-variant-numeric:tabular-nums;white-space:nowrap}
 .zt-cal-today-btn{height:28px;padding:0 10px;white-space:nowrap;border:1px solid rgba(255,255,255,.55);border-radius:var(--td-radius-round,999px);background:transparent;color:#fff;cursor:pointer;font-size:12px}
 .zt-cal-today-btn:hover{background:rgba(255,255,255,.16);border-color:#fff;color:#fff}
@@ -11117,7 +14205,7 @@ body[data-ds-dark-theme] .zt-root .zt-cal-today .zt-cal-day-num{background:var(-
 .zt-cal-lunar-term{color:#2ba471}
 .zt-cal-day-week{font-size:11px;color:var(--td-text-color-placeholder)}
 .zt-cal-holiday{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 3px;border-radius:4px;color:#fff;font-size:10px;line-height:16px;font-weight:500;box-sizing:border-box}
-.zt-cal-holiday-rest{background:#2f7cf6}
+.zt-cal-holiday-rest{background:var(--td-brand-color)}
 .zt-cal-holiday-work{background:#e34d59}
 .zt-cal-grid-week .zt-cal-cell{height:624px;min-height:624px}
 .zt-cal-day-num{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;border-radius:50%;font-size:12px;color:var(--td-text-color-secondary);font-variant-numeric:tabular-nums}

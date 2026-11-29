@@ -1,5 +1,5 @@
 {
-  "version": "0.2.17",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.17.zip",
-  "notes": "新增一句话自然语言添加待办；左侧导航栏（仪表盘/项目/任务）及底部通知、设置、检查更新入口；设置改为左右分类结构并支持默认打开视图；全员任务卡片新增延期/今天指标与今天到期标识；仪表盘和全员任务隐藏项目树，优化 DSH 左侧收起布局。"
+  "version": "0.2.19",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.19.zip",
+  "notes": "仪表盘小助理对所有成员开放（高层看团队口径与图表，成员看自己的昨天完成/关闭、今天待办与过期）；问候语新增中午好时段；BUG 解决人与解决时间取禅道「由谁解决」；燃尽图支持上周/本周/自定义区间；列表顶部返回来源页。"
 }

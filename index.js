@@ -4,6 +4,8 @@
 
 import os from 'node:os';
 import path from 'node:path';
+import fs from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { ZenTaoClient } from './lib/zentao.js';
 import { createChatEngine } from './lib/chat.js';
 import { createZenTaoTools } from './lib/tools.js';
@@ -21,8 +23,24 @@ export const name = 'dsh-zentao';
 export const inject = ['tools'];
 
 const ROUTE_PREFIX = '/zentao/api';
+// Static resources (assistant portraits) live outside the JSON prefix so they can
+// be fetched without the x-zentao-client gate.
+const ASSET_PREFIX = '/zentao/asset';
+const ASSET_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'assets');
+const ASSET_TYPES = {
+  '.webp': 'image/webp',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+};
 // Dashboard statistics fan out across projects/iterations; keep them warm.
 const DASHBOARD_TTL = 5 * 60 * 1000;
+// 团队概况要跑 stories/tasks/bugs 三份聚合，比迭代统计更重，同样先回旧值再刷新。
+const BRIEF_STALE_MS = 30 * 60 * 1000;
+const BRIEF_FRESH_MS = 5 * 60 * 1000;
 
 const STATUS_OPTIONS = {
   project: [
@@ -37,13 +55,16 @@ const STATUS_OPTIONS = {
   ],
   story: [
     { key: 'wait', label: '未开始' },
+    { key: 'planning', label: '计划中' },
     { key: 'planned', label: '已计划' },
-    { key: 'projected', label: '待开发' },
+    { key: 'projected', label: '已立项' },
+    { key: 'designing', label: '设计中' },
+    { key: 'designed', label: '已设计' },
     { key: 'developing', label: '研发中' },
     { key: 'developed', label: '研发完毕' },
     { key: 'testing', label: '测试中' },
     { key: 'tested', label: '测试完毕' },
-    { key: 'verified', label: '已验收' },
+    { key: 'verified', label: '已验证' },
     { key: 'released', label: '已发布' },
     { key: 'closed', label: '已关闭' },
   ],
@@ -76,7 +97,9 @@ export function filterTeamTasks(data, query = {}) {
   const q = String(query.q || '').trim().toLowerCase();
   const sortKey = String(query.sort || (isClosedTab ? 'resolvedDate' : 'deadline'));
   const dir = Number(query.dir) === -1 ? -1 : 1;
-  const dateOf = (item) => (isClosedTab ? item.resolvedDate : item.deadline) || '';
+  // 「已完成」筛选用解决时间，其余未关闭筛选用截止时间。
+  const useResolvedDate = isClosedTab || status === '__done__';
+  const dateOf = (item) => (useResolvedDate ? item.resolvedDate : item.deadline) || '';
   const accountOf = (item) => (isClosedTab ? item.resolverAccount : item.assignedToAccount) || '';
   const nameOf = (item) => (isClosedTab ? item.resolver : item.assignedTo) || '';
   const today = localDateKey();
@@ -105,7 +128,7 @@ export function filterTeamTasks(data, query = {}) {
   const ensureCard = (item) => {
     const key = accountOf(item) || '__unknown__';
     if (!cardsMap.has(key)) {
-      cardsMap.set(key, { key, label: nameOf(item) || '未记录', todo: 0, overdue: 0, today: 0, finished: 0, count: 0 });
+      cardsMap.set(key, { key, label: nameOf(item) || '未记录', todo: 0, overdue: 0, today: 0, todayDone: 0, finished: 0, count: 0 });
     }
     return cardsMap.get(key);
   };
@@ -121,9 +144,10 @@ export function filterTeamTasks(data, query = {}) {
       const entry = ensureCard(item);
       if (overdueOf(item)) entry.overdue += 1;
       if (todayOf(item)) entry.today += 1;
+      if (item.status === 'done' && item.resolvedDate === today) entry.todayDone += 1;
     }
   }
-  const cardTotal = (entry) => (isClosedTab ? entry.count : entry.todo + entry.overdue + entry.today + entry.finished);
+  const cardTotal = (entry) => (isClosedTab ? entry.count : entry.todo + entry.overdue + entry.today + entry.todayDone + entry.finished);
   const cards = [...cardsMap.values()]
     .filter(cardTotal)
     .sort((a, b) => cardTotal(b) - cardTotal(a) || a.label.localeCompare(b.label, 'zh-Hans-CN'));
@@ -134,6 +158,7 @@ export function filterTeamTasks(data, query = {}) {
     else if (status === '__done__') list = list.filter((item) => item.status === 'done');
     else if (status === '__overdue__') list = list.filter(overdueOf);
     else if (status === '__today__') list = list.filter(todayOf);
+    else if (status === '__todayDone__') list = list.filter((item) => item.status === 'done' && item.resolvedDate === today);
     else list = list.filter((item) => item.status === status);
   }
   if (q) list = list.filter((item) => String(item.title || '').toLowerCase().indexOf(q) >= 0);
@@ -274,14 +299,81 @@ export function apply(ctx, config = {}) {
     for (const key of [...client.taskCache.keys()]) if (String(key).startsWith('team-exec:')) client.taskCache.delete(key);
   };
 
+  // 迭代统计要 4 个计数接口 × N 个迭代，是插件里最重的一次聚合。
+  // 缓存改成 stale-while-revalidate：有缓存就直接回旧值（毫秒级），超过
+  // freshness 窗口再后台刷新；只有缓存超过 6 小时（或压根没有）才阻塞重算。
+  const ITERATIONS_STALE_MS = 6 * 60 * 60 * 1000;
+  const ITERATIONS_FRESH_MS = 5 * 60 * 1000;
+  let iterationsRefreshing = null;
+  const refreshTeamIterations = () => {
+    if (iterationsRefreshing) return iterationsRefreshing;
+    iterationsRefreshing = Promise.resolve()
+      .then(() => client.teamIterations())
+      .then((data) => {
+        cache.set('team-iterations', { at: Date.now(), value: data });
+        return data;
+      })
+      .catch(() => null)
+      .then((value) => {
+        iterationsRefreshing = null;
+        return value;
+      });
+    return iterationsRefreshing;
+  };
+  const dropIterationCounts = () => {
+    for (const key of [...client.taskCache.keys()]) {
+      if (String(key).startsWith('team-iter-exec:')) client.taskCache.delete(key);
+    }
+  };
+
+  const briefCacheKey = () => 'team-brief:' + String(client && client.account ? client.account : '').toLowerCase();
+  let briefRefreshing = null;
+  const refreshTeamBrief = () => {
+    if (briefRefreshing) return briefRefreshing;
+    briefRefreshing = Promise.resolve()
+      .then(() => client.teamBrief())
+      .then((data) => {
+        cache.set(briefCacheKey(), { at: Date.now(), value: data });
+        return data;
+      })
+      .catch(() => null)
+      .then((value) => {
+        briefRefreshing = null;
+        return value;
+      });
+    return briefRefreshing;
+  };
+  const dropBriefCounts = () => {
+    for (const key of [...client.taskCache.keys()]) {
+      const name = String(key);
+      if (name.startsWith('team-bug-exec:') || name.startsWith('team-story-exec:') || name.startsWith('team-exec:')) {
+        client.taskCache.delete(key);
+      }
+    }
+  };
+
   // Warm the dashboard cache in the background so opening the app doesn't wait
   // for the full aggregation on every start (read-only, ~20 GET requests).
+  // 迭代统计排在其后预热，避免两轮聚合同时压禅道。
   setTimeout(() => {
-    if (cache.has('dashboard')) return;
+    const warmBrief = () => {
+      if (cache.has(briefCacheKey())) return;
+      refreshTeamBrief();
+    };
+    const warmIterations = () => {
+      if (!cache.has('team-iterations')) refreshTeamIterations();
+      // 非高层管理的账号会在这里快速返回 isTop:false，不会压禅道。
+      warmBrief();
+    };
+    if (cache.has('dashboard')) {
+      warmIterations();
+      return;
+    }
     client
       .dashboard()
       .then((data) => cache.set('dashboard', { at: Date.now(), value: data }))
-      .catch(() => {});
+      .catch(() => {})
+      .then(warmIterations);
   }, 1500).unref?.();
 
   const engine = createChatEngine({
@@ -520,6 +612,36 @@ export function apply(ctx, config = {}) {
       return json(res, 200, { ok: true, items, type });
     }
 
+    if (method === 'GET' && path === 'team-bugs') {
+      const fresh = url.searchParams.get('fresh') === '1';
+      try {
+        const data = fresh
+          ? await client.teamBugs()
+          : await cached('team-bugs', 3 * 60 * 1000, () => client.teamBugs());
+        if (fresh) cache.set('team-bugs', { at: Date.now(), value: data });
+        return json(res, 200, Object.assign({ ok: true }, data));
+      } catch (error) {
+        return json(res, 200, { ok: false, error: error?.message || String(error) });
+      }
+    }
+
+    if (method === 'GET' && path === 'burn') {
+      const from = String(url.searchParams.get('from') || '').slice(0, 10);
+      const to = String(url.searchParams.get('to') || '').slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) {
+        return json(res, 200, { ok: false, error: '日期区间不合法' });
+      }
+      const fresh = url.searchParams.get('fresh') === '1';
+      const key = `burn:${from}:${to}`;
+      try {
+        const data = fresh ? await client.burnDown(from, to) : await cached(key, 5 * 60 * 1000, () => client.burnDown(from, to));
+        if (fresh) cache.set(key, { at: Date.now(), value: data });
+        return json(res, 200, Object.assign({ ok: true }, data));
+      } catch (error) {
+        return json(res, 200, { ok: false, error: error?.message || String(error) });
+      }
+    }
+
     if (method === 'GET' && path === 'dashboard') {
       const fresh = url.searchParams.get('fresh') === '1';
       try {
@@ -566,6 +688,73 @@ export function apply(ctx, config = {}) {
       }
     }
 
+    if (method === 'GET' && path === 'team-stories') {
+      const fresh = url.searchParams.get('fresh') === '1';
+      try {
+        if (fresh) {
+          for (const key of [...client.taskCache.keys()]) {
+            if (String(key).startsWith('team-story-exec:')) client.taskCache.delete(key);
+          }
+        }
+        const data = fresh
+          ? await client.teamStories()
+          : await cached('team-stories', 3 * 60 * 1000, () => client.teamStories());
+        if (fresh) cache.set('team-stories', { at: Date.now(), value: data });
+        return json(res, 200, Object.assign({ ok: true }, data));
+      } catch (error) {
+        return json(res, 200, { ok: false, error: error?.message || String(error) });
+      }
+    }
+
+    if (method === 'GET' && path === 'team-iterations') {
+      const fresh = url.searchParams.get('fresh') === '1';
+      try {
+        if (fresh) {
+          // 强制刷新前先等在途的预热/后台刷新收尾，避免两轮聚合并发压禅道。
+          if (iterationsRefreshing) await iterationsRefreshing;
+          dropIterationCounts();
+          const data = await client.teamIterations();
+          cache.set('team-iterations', { at: Date.now(), value: data });
+          return json(res, 200, Object.assign({ ok: true }, data));
+        }
+        const hit = cache.get('team-iterations');
+        if (hit && Date.now() - hit.at < ITERATIONS_STALE_MS) {
+          // 先回旧值（毫秒级返回），超过 freshness 窗口再后台刷新。
+          if (Date.now() - hit.at > ITERATIONS_FRESH_MS) refreshTeamIterations();
+          return json(res, 200, Object.assign({ ok: true, cached: true }, hit.value));
+        }
+        // 冷启动时若预热正在进行，直接搭上这趟在途请求，不再另起一轮聚合。
+        const data = await (iterationsRefreshing || refreshTeamIterations());
+        if (!data) throw new Error('迭代统计读取失败，请稍后重试');
+        return json(res, 200, Object.assign({ ok: true }, data));
+      } catch (error) {
+        return json(res, 200, { ok: false, error: error?.message || String(error) });
+      }
+    }
+
+    if (method === 'GET' && path === 'team-brief') {
+      const fresh = url.searchParams.get('fresh') === '1';
+      try {
+        if (fresh) {
+          if (briefRefreshing) await briefRefreshing;
+          dropBriefCounts();
+          const data = await refreshTeamBrief();
+          if (!data) throw new Error('团队概况读取失败，请稍后重试');
+          return json(res, 200, Object.assign({ ok: true }, data));
+        }
+        const hit = cache.get(briefCacheKey());
+        if (hit && Date.now() - hit.at < BRIEF_STALE_MS) {
+          if (Date.now() - hit.at > BRIEF_FRESH_MS) refreshTeamBrief();
+          return json(res, 200, Object.assign({ ok: true, cached: true }, hit.value));
+        }
+        const data = await (briefRefreshing || refreshTeamBrief());
+        if (!data) throw new Error('团队概况读取失败，请稍后重试');
+        return json(res, 200, Object.assign({ ok: true }, data));
+      } catch (error) {
+        return json(res, 200, { ok: false, error: error?.message || String(error) });
+      }
+    }
+
     if (method === 'POST' && path === 'team-tasks/export') {
       try {
         const body = JSON.parse((await readBody(req, 20 * 1024 * 1024)) || '{}');
@@ -574,10 +763,10 @@ export function apply(ctx, config = {}) {
         const closed = view.tab === 'closed';
         const headers = closed
           ? ['任务ID', '任务名称', '解决人', '解决时间', '任务状态', '所属迭代']
-          : ['ID', '任务名称', '指派人', '状态', '截止完成时间', '是否延期', '所属迭代'];
+          : ['ID', '任务名称', '指派人', '状态', '截止时间', '解决时间', '是否延期', '所属迭代'];
         const fields = closed
           ? ['id', 'title', 'resolver', 'resolvedDate', 'status', 'execution']
-          : ['id', 'title', 'assignee', 'status', 'deadline', 'overdue', 'execution'];
+          : ['id', 'title', 'assignee', 'status', 'deadline', 'resolvedDate', 'overdue', 'execution'];
         const rows = view.rows.map((item) => ({
           id: item.id,
           title: item.title,
@@ -1099,6 +1288,12 @@ export function apply(ctx, config = {}) {
         invalidate('items:');
         invalidate(`assign:${type}:${id}`);
         invalidate('tree');
+        if (type === 'story') {
+          invalidate('team-stories');
+          for (const cacheKey of [...client.taskCache.keys()]) {
+            if (String(cacheKey).startsWith('team-story-exec:')) client.taskCache.delete(cacheKey);
+          }
+        }
       }
       return json(res, 200, result);
     }
@@ -1259,6 +1454,12 @@ export function apply(ctx, config = {}) {
       invalidate('items:');
       invalidate('tree');
       invalidate('exec:');
+      if (body.targetType === 'story' || body.targetType === 'storyStatus') {
+        invalidate('team-stories');
+        for (const cacheKey of [...client.taskCache.keys()]) {
+          if (String(cacheKey).startsWith('team-story-exec:')) client.taskCache.delete(cacheKey);
+        }
+      }
       return json(res, 200, { ...result, targetType: body.targetType, id: Number(body.id || 0), key: body.statusKey });
     }
 
@@ -1287,6 +1488,42 @@ export function apply(ctx, config = {}) {
 
     return json(res, 404, { ok: false, error: 'unknown endpoint' });
   }
+
+  ctx.inject(['webServer'], (scope) => {
+    scope.effect(() => {
+      return scope.webServer.register({
+        kind: 'prefix',
+        path: ASSET_PREFIX,
+        handler: async (req, res) => {
+          try {
+            const url = new URL(req.url || '/', 'http://127.0.0.1');
+            const rel = decodeURIComponent(url.pathname.slice(ASSET_PREFIX.length)).replace(/^\/+/, '');
+            if (!rel || rel.includes('..') || rel.includes('\0')) {
+              res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+              res.end('not found');
+              return;
+            }
+            const file = path.resolve(ASSET_DIR, rel);
+            if (file !== ASSET_DIR && !file.startsWith(ASSET_DIR + path.sep)) {
+              res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+              res.end('forbidden');
+              return;
+            }
+            const data = await fs.readFile(file);
+            res.writeHead(200, {
+              'content-type': ASSET_TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream',
+              'content-length': data.length,
+              'cache-control': 'public, max-age=86400',
+            });
+            res.end(data);
+          } catch {
+            res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+            res.end('not found');
+          }
+        },
+      });
+    });
+  });
 
   ctx.inject(['webServer'], (scope) => {
     scope.effect(() => {
