@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION = 'v0.2.20';
+    const PLUGIN_VERSION = 'v0.2.21';
     const HEADERS = { 'x-zentao-client': '1' };
     const LAYOUT_KEY = 'dsh-zentao-layout-v1';
     const LAYOUT_VERSION = 2;
@@ -7952,8 +7952,8 @@ window.__ModuleLoader__.load({
         let face = 'nod';
 
         if (mode === 'month') {
+          // 每月最后一个工作日：只看本月，不再混入上月数据。
           const thisMonth = data.thisMonth || {};
-          const lastMonth = data.lastMonth || {};
           lines.push([
             '本月团队关闭了 ',
             numSeg(thisMonth.storiesClosed, { kind: 'stories-closed', from: thisMonth.from, to: thisMonth.to }),
@@ -7964,24 +7964,13 @@ window.__ModuleLoader__.load({
             ' 个任务。',
           ]);
           pushCreatedLine(thisMonth, '本月');
-          lines.push([
-            '上个月（' + (lastMonth.label || '') + '）关闭了 ',
-            numSeg(lastMonth.storiesClosed, { kind: 'stories-closed', from: lastMonth.from, to: lastMonth.to }),
-            ' 个研发需求、',
-            numSeg(lastMonth.bugsClosed, { kind: 'bugs', from: lastMonth.from, to: lastMonth.to }),
-            ' 个 BUG，完成 ',
-            numSeg(lastMonth.tasksDone, { kind: 'tasks-closed', from: lastMonth.from, to: lastMonth.to }),
-            ' 个任务。',
-          ]);
-          pushCreatedLine(lastMonth, '上月');
           pushDelayLine();
           chips.push(
             { label: '本月需求', value: thisMonth.storiesClosed || 0, go: { kind: 'stories-closed', from: thisMonth.from, to: thisMonth.to } },
             { label: '本月 BUG', value: thisMonth.bugsClosed || 0, go: { kind: 'bugs', from: thisMonth.from, to: thisMonth.to } },
             { label: '本月任务', value: thisMonth.tasksDone || 0, go: { kind: 'tasks-closed', from: thisMonth.from, to: thisMonth.to } },
-            { label: '上月需求', value: lastMonth.storiesClosed || 0, go: { kind: 'stories-closed', from: lastMonth.from, to: lastMonth.to } },
-            { label: '上月 BUG', value: lastMonth.bugsClosed || 0, go: { kind: 'bugs', from: lastMonth.from, to: lastMonth.to } },
-            { label: '上月任务', value: lastMonth.tasksDone || 0, go: { kind: 'tasks-closed', from: lastMonth.from, to: lastMonth.to } },
+            { label: '延期迭代', value: week.iterationsDelayed || 0, alert: (week.iterationsDelayed || 0) > 0, go: { kind: 'iterations', delayed: 'yes' } },
+            { label: '延期任务', value: week.tasksDelayed || 0, alert: (week.tasksDelayed || 0) > 0, go: { kind: 'tasks-open', status: '__overdue__' } },
           );
           const delays = (week.iterationsDelayed || 0) + (week.tasksDelayed || 0);
           face = delays > 0 ? 'sorry' : (thisMonth.tasksDone || 0) > 0 ? 'thumbs' : (thisMonth.storiesClosed || 0) > 0 ? 'happy' : 'nod';

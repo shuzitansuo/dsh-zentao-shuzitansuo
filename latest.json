@@ -1,6 +1,6 @@
 {
-  "version": "0.2.20",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.20.zip",
-  "notes": "小助理表情扩到 13 个并统一尺寸，换表情不再跳动；情绪话术顺序轮换、工作提醒各配表情。",
-  "sha256": "e879933311d80480a42ebe92d9afc4f464c1cd0238040ed3f4397a9efe8b1650"
+  "version": "0.2.21",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.21.zip",
+  "notes": "月度口径拆开：月末最后一个工作日只展示本月，月初第一个工作日只展示上月。",
+  "sha256": "b77dbd751b7efed4c1faf4bcc8ee5e94af1fda191a84eb1a3ec4e43fb2ec68be"
 }
