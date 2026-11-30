@@ -158,6 +158,8 @@ export function filterTeamTasks(data, query = {}) {
     else if (status === '__done__') list = list.filter((item) => item.status === 'done');
     else if (status === '__overdue__') list = list.filter(overdueOf);
     else if (status === '__today__') list = list.filter(todayOf);
+    // 今天要做的：截止日期在今天或更早（不含截止日期在未来的）
+    else if (status === '__due__') list = list.filter((item) => isOpenTask(item) && item.deadline && item.deadline <= today);
     else if (status === '__todayDone__') list = list.filter((item) => item.status === 'done' && item.resolvedDate === today);
     else list = list.filter((item) => item.status === status);
   }
@@ -352,9 +354,57 @@ export function apply(ctx, config = {}) {
     }
   };
 
+  // 需求列表也做 stale-while-revalidate：命中就先秒回，过期了后台再刷
+  const STORIES_STALE_MS = 6 * 60 * 60 * 1000;
+  const STORIES_FRESH_MS = 3 * 60 * 1000;
+  let storiesRefreshing = null;
+  const refreshTeamStories = () => {
+    if (storiesRefreshing) return storiesRefreshing;
+    storiesRefreshing = client
+      .teamStories()
+      .then((data) => {
+        cache.set('team-stories', { at: Date.now(), value: data });
+        return data;
+      })
+      .catch(() => null)
+      .finally(() => {
+        storiesRefreshing = null;
+      });
+    return storiesRefreshing;
+  };
+  const dropStoryCounts = () => {
+    for (const key of [...client.taskCache.keys()]) {
+      if (String(key).startsWith('team-story-exec:')) client.taskCache.delete(key);
+    }
+  };
+  // 任务列表同样走 stale-while-revalidate
+  const TASKS_STALE_MS = 6 * 60 * 60 * 1000;
+  const TASKS_FRESH_MS = 3 * 60 * 1000;
+  let tasksRefreshing = null;
+  const dropTaskCounts = () => {
+    for (const key of [...client.taskCache.keys()]) {
+      const text = String(key);
+      if (text.startsWith('team-exec:') || text.startsWith('team-task:')) client.taskCache.delete(key);
+    }
+  };
+  const refreshTeamTasks = () => {
+    if (tasksRefreshing) return tasksRefreshing;
+    tasksRefreshing = client
+      .teamTasks()
+      .then((data) => {
+        cache.set('team-tasks', { at: Date.now(), value: data });
+        return data;
+      })
+      .catch(() => null)
+      .finally(() => {
+        tasksRefreshing = null;
+      });
+    return tasksRefreshing;
+  };
+
   // Warm the dashboard cache in the background so opening the app doesn't wait
   // for the full aggregation on every start (read-only, ~20 GET requests).
-  // 迭代统计排在其后预热，避免两轮聚合同时压禅道。
+  // 迭代/需求/任务统计排在其后预热，避免几轮聚合并发压垮禅道。
   setTimeout(() => {
     const warmBrief = () => {
       if (cache.has(briefCacheKey())) return;
@@ -364,6 +414,8 @@ export function apply(ctx, config = {}) {
       if (!cache.has('team-iterations')) refreshTeamIterations();
       // 非高层管理的账号会在这里快速返回 isTop:false，不会压禅道。
       warmBrief();
+      if (!cache.has('team-stories')) refreshTeamStories();
+      if (!cache.has('team-tasks')) refreshTeamTasks();
     };
     if (cache.has('dashboard')) {
       warmIterations();
@@ -375,6 +427,7 @@ export function apply(ctx, config = {}) {
       .catch(() => {})
       .then(warmIterations);
   }, 1500).unref?.();
+
 
   const engine = createChatEngine({
     get llm() {
@@ -673,15 +726,26 @@ export function apply(ctx, config = {}) {
 
     if (method === 'GET' && path === 'team-tasks') {
       const fresh = url.searchParams.get('fresh') === '1';
+      const query = Object.fromEntries(url.searchParams.entries());
       try {
         if (fresh) {
-          for (const key of [...client.taskCache.keys()]) if (String(key).startsWith('team-exec:')) client.taskCache.delete(key);
+          if (tasksRefreshing) await tasksRefreshing;
+          dropTaskCounts();
+          const data = await refreshTeamTasks();
+          if (!data) throw new Error('任务列表读取失败，请稍后重试');
+          return json(res, 200, Object.assign({ ok: true }, filterTeamTasks(data, query)));
         }
-        const data = fresh
-          ? await client.teamTasks()
-          : await cached('team-tasks', 3 * 60 * 1000, () => client.teamTasks());
-        if (fresh) cache.set('team-tasks', { at: Date.now(), value: data });
-        const query = Object.fromEntries(url.searchParams.entries());
+        const hit = cache.get('team-tasks');
+        if (hit && Date.now() - hit.at < TASKS_STALE_MS) {
+          if (Date.now() - hit.at > TASKS_FRESH_MS) refreshTeamTasks();
+          return json(
+            res,
+            200,
+            Object.assign({ ok: true, cached: true }, filterTeamTasks(hit.value, query)),
+          );
+        }
+        const data = await (tasksRefreshing || refreshTeamTasks());
+        if (!data) throw new Error('任务列表读取失败，请稍后重试');
         return json(res, 200, Object.assign({ ok: true }, filterTeamTasks(data, query)));
       } catch (error) {
         return json(res, 200, { ok: false, error: error?.message || String(error) });
@@ -692,14 +756,20 @@ export function apply(ctx, config = {}) {
       const fresh = url.searchParams.get('fresh') === '1';
       try {
         if (fresh) {
-          for (const key of [...client.taskCache.keys()]) {
-            if (String(key).startsWith('team-story-exec:')) client.taskCache.delete(key);
-          }
+          if (storiesRefreshing) await storiesRefreshing;
+          dropStoryCounts();
+          if (typeof client.clearStoriesCache === 'function') client.clearStoriesCache();
+          const data = await refreshTeamStories();
+          if (!data) throw new Error('研发需求读取失败，请稍后重试');
+          return json(res, 200, Object.assign({ ok: true }, data));
         }
-        const data = fresh
-          ? await client.teamStories()
-          : await cached('team-stories', 3 * 60 * 1000, () => client.teamStories());
-        if (fresh) cache.set('team-stories', { at: Date.now(), value: data });
+        const hit = cache.get('team-stories');
+        if (hit && Date.now() - hit.at < STORIES_STALE_MS) {
+          if (Date.now() - hit.at > STORIES_FRESH_MS) refreshTeamStories();
+          return json(res, 200, Object.assign({ ok: true, cached: true }, hit.value));
+        }
+        const data = await (storiesRefreshing || refreshTeamStories());
+        if (!data) throw new Error('研发需求读取失败，请稍后重试');
         return json(res, 200, Object.assign({ ok: true }, data));
       } catch (error) {
         return json(res, 200, { ok: false, error: error?.message || String(error) });
@@ -1061,6 +1131,7 @@ export function apply(ctx, config = {}) {
       const body = JSON.parse((await readBody(req)) || '{}');
       try {
         const result = await client.setTaskExecution(Number(body.id), Number(body.executionId));
+        client.clearAssignCache();
         invalidate('items:');
         invalidate('dashboard');
         invalidate('my-tasks');
@@ -1138,6 +1209,7 @@ export function apply(ctx, config = {}) {
       const body = JSON.parse((await readBody(req)) || '{}');
       try {
         const result = await client.assignTask(Number(body.id), String(body.assignedTo || ''));
+        client.clearAssignCache();
         invalidate('items:');
         invalidate('dashboard');
         invalidateTeamTasks();
@@ -1361,6 +1433,7 @@ export function apply(ctx, config = {}) {
         invalidate('tree');
         if (type === 'story') {
           invalidate('team-stories');
+          if (typeof client.clearStoriesCache === 'function') client.clearStoriesCache();
           for (const cacheKey of [...client.taskCache.keys()]) {
             if (String(cacheKey).startsWith('team-story-exec:')) client.taskCache.delete(cacheKey);
           }
@@ -1574,9 +1647,7 @@ export function apply(ctx, config = {}) {
       invalidate('exec:');
       if (body.targetType === 'story' || body.targetType === 'storyStatus') {
         invalidate('team-stories');
-        for (const cacheKey of [...client.taskCache.keys()]) {
-          if (String(cacheKey).startsWith('team-story-exec:')) client.taskCache.delete(cacheKey);
-        }
+        if (typeof client.clearStoriesCache === 'function') client.clearStoriesCache();
       }
       return json(res, 200, { ...result, targetType: body.targetType, id: Number(body.id || 0), key: body.statusKey });
     }
@@ -1628,10 +1699,19 @@ export function apply(ctx, config = {}) {
               return;
             }
             const data = await fs.readFile(file);
+            // 用 mtime + 大小做 ETag：换图后浏览器会立刻拿到新图（304 复用旧图只在没变时）
+            const stat = await fs.stat(file);
+            const etag = 'W/"' + Math.round(stat.mtimeMs).toString(16) + '-' + data.length + '"';
+            if (req.headers['if-none-match'] === etag) {
+              res.writeHead(304, { etag, 'cache-control': 'no-cache' });
+              res.end();
+              return;
+            }
             res.writeHead(200, {
               'content-type': ASSET_TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream',
               'content-length': data.length,
-              'cache-control': 'public, max-age=86400',
+              etag,
+              'cache-control': 'no-cache',
             });
             res.end(data);
           } catch {
