@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION = 'v0.2.21';
+    const PLUGIN_VERSION = 'v0.2.22';
     const HEADERS = { 'x-zentao-client': '1' };
     const LAYOUT_KEY = 'dsh-zentao-layout-v1';
     const LAYOUT_VERSION = 2;
@@ -336,10 +336,12 @@ window.__ModuleLoader__.load({
     const DEFAULT_VIEW_KEY = 'dsh-zentao-default-view-v1';
     const DEFAULT_VIEW_OPTIONS = [
       { value: 'dashboard', label: '仪表盘' },
+      { value: 'calendar', label: '日历' },
       { value: 'list', label: '项目' },
       { value: 'team', label: '任务' },
       { value: 'iterations', label: '迭代' },
       { value: 'stories', label: '需求' },
+      { value: 'bugs', label: 'BUG' },
     ];
 
 
@@ -901,6 +903,80 @@ window.__ModuleLoader__.load({
       'zt-col-owner': 96,
     };
 
+    // 需求 / BUG / 迭代三张表：列宽按比例保存，可拖动表头右缘调整。
+    function loadColFractions(key) {
+      try {
+        const raw = JSON.parse(localStorage.getItem(key) || 'null');
+        if (!raw || typeof raw !== 'object') return {};
+        const clean = {};
+        for (const [name, value] of Object.entries(raw)) {
+          const num = Number(value);
+          if (Number.isFinite(num) && num > 0.02 && num < 0.8) clean[name] = num;
+        }
+        return clean;
+      } catch (error) {
+        return {};
+      }
+    }
+
+    function saveColFractions(key, value) {
+      try {
+        localStorage.setItem(key, JSON.stringify(value || {}));
+      } catch (error) {
+        /* storage unavailable */
+      }
+    }
+
+    // 通用：拖动表头右缘按比例调整列宽（相邻列互相让位），松开后写入本地配置。
+    function startFractionColResize(event, options) {
+      const { key, columns, widths, setWidths, storageKey } = options;
+      event.preventDefault();
+      event.stopPropagation();
+      const table = event.currentTarget.closest('table');
+      const tableWidth = Math.max(1, table ? table.getBoundingClientRect().width : 1000);
+      const index = columns.findIndex((column) => column.key === key);
+      if (index < 0) return;
+      const startX = event.clientX;
+      const startFractions = columns.map((column) => {
+        const value = widths[column.key];
+        return typeof value === 'number' && value > 0 && value < 1 ? value : column.width / 100;
+      });
+      const move = (ev) => {
+        const next = startFractions.slice();
+        const min = Math.max(0.03, (columns[index].min || 64) / tableWidth);
+        const delta = (ev.clientX - startX) / tableWidth;
+        let target = Math.min(0.7, Math.max(min, startFractions[index] + delta));
+        const neighbor = index + 1 < next.length ? index + 1 : index - 1;
+        if (neighbor < 0) return;
+        let rest = next[neighbor] - (target - startFractions[index]);
+        if (rest < min) {
+          target = startFractions[index] + (next[neighbor] - min);
+          rest = min;
+        }
+        next[index] = target;
+        next[neighbor] = rest;
+        const result = {};
+        columns.forEach((column, i) => {
+          result[column.key] = Number(next[i].toFixed(4));
+        });
+        setWidths(result);
+      };
+      const up = () => {
+        window.removeEventListener('mousemove', move);
+        window.removeEventListener('mouseup', up);
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+        setWidths((prev) => {
+          saveColFractions(storageKey, prev);
+          return prev;
+        });
+      };
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+      window.addEventListener('mousemove', move);
+      window.addEventListener('mouseup', up);
+    }
+
     function loadColWidths() {
       try {
         const raw = JSON.parse(localStorage.getItem(COL_WIDTHS_KEY) || 'null');
@@ -1430,7 +1506,7 @@ window.__ModuleLoader__.load({
       const [teamStories, setTeamStories] = useState({ loading: false, error: '', stories: [], members: [], iterations: [], loaded: false });
       const [teamBugs, setTeamBugs] = useState({ loading: false, error: '', bugs: [], loaded: false });
       const [bugFilters, setBugFilters] = useState({ status: '', member: '', execution: '', resolvedFrom: '', resolvedTo: '', q: '' });
-      const [bugSort, setBugSort] = useState({ key: 'resolvedDate', dir: -1 });
+      const [bugSort, setBugSort] = useState({ key: 'status', dir: 1 });
       const [bugPage, setBugPage] = useState(1);
       const [bugPageSize, setBugPageSize] = useState(20);
       const [reqFilters, setReqFilters] = useState({ execution: '', member: '', status: '', stage: '', q: '', closedFrom: '', closedTo: '' });
@@ -1558,6 +1634,9 @@ window.__ModuleLoader__.load({
           return {};
         }
       });
+      const [reqColWidths, setReqColWidths] = useState(() => loadColFractions('dsh-zentao-req-col-widths-v1'));
+      const [bugColWidths, setBugColWidths] = useState(() => loadColFractions('dsh-zentao-bug-col-widths-v1'));
+      const [iterColWidths, setIterColWidths] = useState(() => loadColFractions('dsh-zentao-iter-col-widths-v1'));
       const [pinned, setPinned] = useState(loadPinned);
       const [dashCardOrder, setDashCardOrder] = useState(() => {
         try {
@@ -4418,6 +4497,8 @@ window.__ModuleLoader__.load({
           if (!execs[projectId]) loadExecs(projectId);
           setOpenProjects((prev) => (prev[projectId] ? prev : Object.assign({}, prev, { [projectId]: true })));
         }
+        // 从别的视图点进来时记住来源，列表页顶部就会出现「返回」
+        if (view !== 'list') jumpReturnRef.current = view;
         selectExecution(
           { id: projectId, name: iteration.projectName || '' },
           { id: executionId, name: iteration.name || '' },
@@ -7867,6 +7948,25 @@ window.__ModuleLoader__.load({
           if (!sCount && !bCount && !tCount) return;
           lines.push(label + '团队新增 ' + sCount + ' 个研发需求、' + bCount + ' 个 BUG、' + tCount + ' 个任务。');
         };
+        // 高层也能看到自己的任务：昨天完成 / 今天待完成 / 延期，数字可点
+        const pushMyTasksLine = () => {
+          const mine = data.personal || {};
+          const account = String(mine.account || '');
+          if (!account) return;
+          const yesterday = String(mine.yesterday || '');
+          const dueToday = mine.dueToday || 0;
+          const overdue = mine.overdue || 0;
+          lines.push([
+            '你自己的任务：昨天完成 ',
+            numSeg(mine.solvedYesterday || 0, { kind: 'tasks-done-by', member: account, from: yesterday, to: yesterday }),
+            ' 个，今天待完成 ',
+            numSeg(dueToday, { kind: 'tasks-open', member: account, status: '__today__' }, dueToday > 0 ? 'warn' : ''),
+            ' 个，延期 ',
+            numSeg(overdue, { kind: 'tasks-open', member: account, status: '__overdue__' }, overdue > 0 ? 'alert' : ''),
+            ' 个。',
+          ]);
+        };
+
         const pushDelayLine = () => {
           if ((week.iterationsDelayed || 0) + (week.tasksDelayed || 0) > 0) {
             const line = ['目前有 '];
@@ -7965,6 +8065,7 @@ window.__ModuleLoader__.load({
           ]);
           pushCreatedLine(thisMonth, '本月');
           pushDelayLine();
+          pushMyTasksLine();
           chips.push(
             { label: '本月需求', value: thisMonth.storiesClosed || 0, go: { kind: 'stories-closed', from: thisMonth.from, to: thisMonth.to } },
             { label: '本月 BUG', value: thisMonth.bugsClosed || 0, go: { kind: 'bugs', from: thisMonth.from, to: thisMonth.to } },
@@ -7987,6 +8088,7 @@ window.__ModuleLoader__.load({
           ]);
           pushCreatedLine(lastMonth, '上月');
           pushDelayLine();
+          pushMyTasksLine();
           chips.push(
             { label: '上月需求', value: lastMonth.storiesClosed || 0, go: { kind: 'stories-closed', from: lastMonth.from, to: lastMonth.to } },
             { label: '上月 BUG', value: lastMonth.bugsClosed || 0, go: { kind: 'bugs', from: lastMonth.from, to: lastMonth.to } },
@@ -8024,6 +8126,7 @@ window.__ModuleLoader__.load({
           }
           pushCreatedLine(period, mode === 'week-this' ? '本周' : '上周');
           pushDelayLine();
+          pushMyTasksLine();
           const label = mode === 'week-this' ? '本周' : '关闭';
           chips.push(
             { label: '进行中迭代', value: week.iterationsDoing || 0, go: { kind: 'iterations', status: 'doing' } },
@@ -8327,7 +8430,7 @@ window.__ModuleLoader__.load({
                   return h(
                     'button',
                     {
-                      className: 'zt-ai-inline-link' + (segment.tone === 'alert' ? ' zt-ai-tone-alert' : ''),
+                      className: 'zt-ai-inline-link' + (segment.tone ? ' zt-ai-tone-' + segment.tone : ''),
                       key: keyPrefix + '-' + segIndex,
                       type: 'button',
                       title: '点击查看对应的列表',
@@ -9898,7 +10001,25 @@ window.__ModuleLoader__.load({
         const rect = event.currentTarget.getBoundingClientRect();
         let options;
         let current;
-        if (field === 'status') {
+        if (field === 'iterDates') {
+          setReqCell({
+            item,
+            field,
+            x: rect.left,
+            y: rect.bottom + 4,
+            options: [],
+            current: '',
+            begin: item.begin || '',
+            end: item.end || '',
+            busy: false,
+            error: '',
+          });
+          return;
+        }
+        if (field === 'iterStatus') {
+          options = EXEC_STATUS_OPTIONS;
+          current = item.status;
+        } else if (field === 'status') {
           options = REQ_STATUS_OPTIONS;
           current = item.status;
         } else if (field === 'stage') {
@@ -9919,6 +10040,50 @@ window.__ModuleLoader__.load({
         const cell = reqCell;
         setReqCell(Object.assign({}, cell, { busy: true, error: '' }));
         try {
+          if (cell.field === 'iterDates') {
+            const id = Number(cell.item.id);
+            const begin = String(cell.begin || '').trim();
+            const end = String(cell.end || '').trim();
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(begin) || !/^\d{4}-\d{2}-\d{2}$/.test(end)) {
+              throw new Error('请选择开始和结束日期');
+            }
+            if (end < begin) throw new Error('结束日期不能早于开始日期');
+            const res = await api('/zentao/api/execution-dates', {
+              method: 'POST',
+              headers: Object.assign({}, HEADERS, { 'content-type': 'application/json' }),
+              body: JSON.stringify({ id, begin, end }),
+            });
+            if (!res || !res.ok) throw new Error((res && res.error) || '修改失败');
+            setTeamIterations((prev) =>
+              Object.assign({}, prev, {
+                iterations: (prev.iterations || []).map((row) =>
+                  Number(row.id) === id ? Object.assign({}, row, { begin, end }) : row,
+                ),
+              }),
+            );
+            setReqCell(null);
+            await loadTeamIterations(true);
+            return;
+          }
+          if (cell.field === 'iterStatus') {
+            const id = Number(cell.item.id);
+            const res = await api('/zentao/api/execution-status', {
+              method: 'POST',
+              headers: Object.assign({}, HEADERS, { 'content-type': 'application/json' }),
+              body: JSON.stringify({ id, status: option.value }),
+            });
+            if (!res || !res.ok) throw new Error((res && res.error) || '修改失败');
+            setTeamIterations((prev) =>
+              Object.assign({}, prev, {
+                iterations: (prev.iterations || []).map((row) =>
+                  Number(row.id) === id ? Object.assign({}, row, { status: option.value, statusText: option.label }) : row,
+                ),
+              }),
+            );
+            setReqCell(null);
+            await loadTeamIterations(true);
+            return;
+          }
           await changeReqStory(cell.item, cell.field, option.value, option.label);
           setReqCell(null);
           await loadTeamStories(true);
@@ -9995,11 +10160,24 @@ window.__ModuleLoader__.load({
           return true;
         });
         const dir = bugSort.dir;
+        // 状态顺序：激活 → 已解决 → 已关闭（其余状态排在最后），同组内解决时间新的在前。
+        const statusRank = (item) => {
+          const status = String(item.status || '').toLowerCase();
+          if (status === 'active') return 0;
+          if (status === 'resolved') return 1;
+          if (status === 'closed') return 2;
+          return 3;
+        };
         const sorted = filtered.slice().sort((a, b) => {
           if (bugSort.key === 'id') return (Number(a.id) - Number(b.id)) * dir;
           if (bugSort.key === 'title') return String(a.title || '').localeCompare(String(b.title || ''), 'zh-Hans-CN') * dir;
           if (bugSort.key === 'assignee') return String(a.assignedTo || '').localeCompare(String(b.assignedTo || ''), 'zh-Hans-CN') * dir;
-          if (bugSort.key === 'status') return String(a.statusText || '').localeCompare(String(b.statusText || ''), 'zh-Hans-CN') * dir;
+          if (bugSort.key === 'status') {
+            const rank = statusRank(a) - statusRank(b);
+            if (rank !== 0) return rank * dir;
+            return resolvedOf(b).localeCompare(resolvedOf(a));
+          }
+          if (bugSort.key === 'deadline') return String(a.deadline || '').localeCompare(String(b.deadline || '')) * dir;
           if (bugSort.key === 'execution') return String(a.executionLabel || '').localeCompare(String(b.executionLabel || ''), 'zh-Hans-CN') * dir;
           if (bugSort.key === 'resolver') return String(a.resolvedBy || '').localeCompare(String(b.resolvedBy || ''), 'zh-Hans-CN') * dir;
           return resolvedOf(a).localeCompare(resolvedOf(b)) * dir;
@@ -10013,6 +10191,24 @@ window.__ModuleLoader__.load({
           setBugFilters(Object.assign({}, bugFilters, patch));
         };
         const toggleSort = (key) => setBugSort({ key, dir: bugSort.key === key ? -bugSort.dir : 1 });
+        const BUG_COLUMNS = [
+          { key: 'id', width: 8, min: 64 },
+          { key: 'title', width: 21, min: 180 },
+          { key: 'assignee', width: 10, min: 84 },
+          { key: 'deadline', width: 13, min: 104 },
+          { key: 'status', width: 9, min: 76 },
+          { key: 'execution', width: 16, min: 120 },
+          { key: 'resolver', width: 10, min: 84 },
+          { key: 'resolvedDate', width: 13, min: 104 },
+        ];
+        const bugFractions = () => {
+          const out = {};
+          for (const column of BUG_COLUMNS) {
+            const value = bugColWidths[column.key];
+            out[column.key] = typeof value === 'number' && value > 0 && value < 1 ? value : column.width / 100;
+          }
+          return out;
+        };
         const bugTh = (key, label, className) =>
           h(
             'th',
@@ -10025,6 +10221,22 @@ window.__ModuleLoader__.load({
                 ? h('span', { className: 'zt-sort', 'aria-hidden': true }, h(GlyphIcon, { name: bugSort.dir === 1 ? 'arrow-up' : 'arrow-down', size: 16 }))
                 : null,
             ),
+            h('span', {
+              className: 'zt-col-resize',
+              title: '拖动调整列宽，双击恢复默认',
+              onMouseDown: (event) =>
+                startFractionColResize(event, {
+                  key,
+                  columns: BUG_COLUMNS,
+                  widths: bugColWidths,
+                  setWidths: setBugColWidths,
+                  storageKey: 'dsh-zentao-bug-col-widths-v1',
+                }),
+              onDoubleClick: () => setBugColWidths(() => {
+                saveColFractions('dsh-zentao-bug-col-widths-v1', {});
+                return {};
+              }),
+            }),
           );
         const hasFilter =
           Boolean(bugFilters.status || bugFilters.member || bugFilters.execution || bugFilters.resolvedFrom || bugFilters.resolvedTo) ||
@@ -10148,13 +10360,7 @@ window.__ModuleLoader__.load({
                       h(
                         'colgroup',
                         null,
-                        h('col', { style: { width: '8%' } }),
-                        h('col', { style: { width: '26%' } }),
-                        h('col', { style: { width: '12%' } }),
-                        h('col', { style: { width: '11%' } }),
-                        h('col', { style: { width: '20%' } }),
-                        h('col', { style: { width: '10%' } }),
-                        h('col', { style: { width: '13%' } }),
+                        BUG_COLUMNS.map((column) => h('col', { key: column.key, style: { width: bugFractions()[column.key] * 100 + '%' } })),
                       ),
                       h(
                         'thead',
@@ -10165,6 +10371,7 @@ window.__ModuleLoader__.load({
                           bugTh('id', 'ID', 'zt-team-col-id zt-bug-col-id'),
                           bugTh('title', 'BUG 标题', 'zt-team-col-title'),
                           bugTh('assignee', '指派人', 'zt-team-col-assignee'),
+                          bugTh('deadline', '截止日期', 'zt-team-col-deadline'),
                           bugTh('status', '状态', 'zt-team-col-status'),
                           bugTh('execution', '所属迭代', 'zt-team-col-execution'),
                           bugTh('resolver', '解决人', 'zt-team-col-resolver'),
@@ -10185,6 +10392,7 @@ window.__ModuleLoader__.load({
                               h('a', { href: baseUrl + item.url, target: '_blank', rel: 'noreferrer noopener' }, item.title || '（无标题）'),
                             ),
                             h('td', { className: 'zt-team-col-assignee' }, item.assignedTo || '—'),
+                            h('td', { className: 'zt-team-col-deadline' }, item.deadline || '—'),
                             h(
                               'td',
                               { className: 'zt-team-col-status' },
@@ -10212,6 +10420,125 @@ window.__ModuleLoader__.load({
             },
           }),
         );
+      };
+
+      const renderReqCellPopup = () => {
+        if (!reqCell) return null;
+                const width = 224;
+                const viewportW = typeof window !== 'undefined' ? window.innerWidth || 1200 : 1200;
+                const viewportH = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
+                const options = reqCell.options || [];
+                const estimated = Math.min(360, 52 + options.length * 34);
+                const left = clamp(reqCell.x, 8, Math.max(8, viewportW - width - 8));
+                const top = clamp(reqCell.y, 8, Math.max(8, viewportH - estimated - 8));
+                const label =
+                  reqCell.field === 'iterDates'
+                    ? '修改迭代起止日期'
+                    : reqCell.field === 'iterStatus'
+                      ? '修改迭代状态'
+                      : reqCell.field === 'status'
+                        ? '修改需求状态'
+                        : reqCell.field === 'stage'
+                          ? '修改需求阶段'
+                          : '修改指派人';
+                return h(
+                  'div',
+                  { className: 'zt-popup-layer', onClick: () => setReqCell(null) },
+                  h(
+                    'div',
+                    {
+                      className: 'zt-popup zt-req-popup',
+                      style: { left: left + 'px', top: top + 'px', width: width + 'px' },
+                      role: 'menu',
+                      'aria-label': label,
+                      onClick: (event) => event.stopPropagation(),
+                    },
+                    h('div', { className: 'zt-popup-head' }, label),
+                    h(
+                      'div',
+                      { className: 'zt-req-popup-task', title: reqCell.item.title || reqCell.item.name },
+                      reqCell.item.title || reqCell.item.name || '',
+                    ),
+                    reqCell.error ? h('div', { className: 'zt-cal-status-error' }, reqCell.error) : null,
+                    reqCell.field === 'iterDates'
+                      ? h(
+                          'div',
+                          { className: 'zt-req-date-form' },
+                          h(
+                            'label',
+                            { className: 'zt-req-date-row' },
+                            h('span', { className: 'zt-req-date-label' }, '开始'),
+                            h('input', {
+                              type: 'date',
+                              className: 'zt-req-date-input',
+                              value: reqCell.begin || '',
+                              disabled: reqCell.busy,
+                              onChange: (event) => {
+                                const value = event.target.value;
+                                setReqCell((prev) => (prev ? Object.assign({}, prev, { begin: value }) : prev));
+                              },
+                            }),
+                          ),
+                          h(
+                            'label',
+                            { className: 'zt-req-date-row' },
+                            h('span', { className: 'zt-req-date-label' }, '结束'),
+                            h('input', {
+                              type: 'date',
+                              className: 'zt-req-date-input',
+                              value: reqCell.end || '',
+                              disabled: reqCell.busy,
+                              onChange: (event) => {
+                                const value = event.target.value;
+                                setReqCell((prev) => (prev ? Object.assign({}, prev, { end: value }) : prev));
+                              },
+                            }),
+                          ),
+                          h(
+                            'div',
+                            { className: 'zt-req-date-actions' },
+                            h('button', { type: 'button', className: 'zt-chip-btn', onClick: () => setReqCell(null) }, '取消'),
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'zt-chip-btn zt-chip-btn-primary',
+                                disabled: reqCell.busy,
+                                onClick: () => applyReqCell({ value: 'dates' }),
+                              },
+                              reqCell.busy ? '保存中…' : '保存',
+                            ),
+                          ),
+                        )
+                      : null,
+                    reqCell.field === 'iterDates'
+                      ? null
+                      : reqCell.busy
+                      ? h('div', { className: 'zt-popup-loading' }, '保存中…')
+                      : options.length
+                        ? h(
+                            'div',
+                            { className: 'zt-popup-list' },
+                            options.map((option) => {
+                              const active = String(option.value) === String(reqCell.current);
+                              return h(
+                                'button',
+                                {
+                                  key: option.value,
+                                  type: 'button',
+                                  role: 'menuitemradio',
+                                  'aria-checked': active ? 'true' : 'false',
+                                  className: 'zt-popup-item' + (active ? ' zt-popup-item-active' : ''),
+                                  disabled: active,
+                                  onClick: () => applyReqCell(option),
+                                },
+                                option.label,
+                              );
+                            }),
+                          )
+                        : h('div', { className: 'zt-popup-loading' }, '暂无可选项'),
+                  ),
+                );
       };
 
       const renderRequirements = () => {
@@ -10283,6 +10610,22 @@ window.__ModuleLoader__.load({
           setReqPage(1);
           setReqSelected([]);
         };
+        const REQ_COLUMNS = [
+          { key: 'id', width: 7, min: 56 },
+          { key: 'title', width: 27, min: 180 },
+          { key: 'assignee', width: 13, min: 96 },
+          { key: 'status', width: 11, min: 84 },
+          { key: 'stage', width: 12, min: 84 },
+          { key: 'execution', width: 24, min: 150 },
+        ];
+        const reqFractions = () => {
+          const out = {};
+          for (const column of REQ_COLUMNS) {
+            const value = reqColWidths[column.key];
+            out[column.key] = typeof value === 'number' && value > 0 && value < 1 ? value : column.width / 100;
+          }
+          return out;
+        };
         const reqTh = (key, label, className) =>
           h(
             'th',
@@ -10295,6 +10638,23 @@ window.__ModuleLoader__.load({
                 ? h('span', { className: 'zt-sort', 'aria-hidden': true }, h(GlyphIcon, { name: reqSort.dir === 1 ? 'arrow-up' : 'arrow-down', size: 16 }))
                 : null,
             ),
+            h('span', {
+              className: 'zt-col-resize',
+              title: '拖动调整列宽，双击恢复默认',
+              onMouseDown: (event) =>
+                startFractionColResize(event, {
+                  key,
+                  columns: REQ_COLUMNS,
+                  widths: reqColWidths,
+                  setWidths: setReqColWidths,
+                  storageKey: 'dsh-zentao-req-col-widths-v1',
+                }),
+              onDoubleClick: () =>
+                setReqColWidths(() => {
+                  saveColFractions('dsh-zentao-req-col-widths-v1', {});
+                  return {};
+                }),
+            }),
           );
         const reqBulkBar = reqSelected.length
           ? h(
@@ -10509,12 +10869,7 @@ window.__ModuleLoader__.load({
                         'colgroup',
                         null,
                         h('col', { style: { width: '36px' } }),
-                        h('col', { style: { width: '7%' } }),
-                        h('col', { style: { width: '27%' } }),
-                        h('col', { style: { width: '13%' } }),
-                        h('col', { style: { width: '11%' } }),
-                        h('col', { style: { width: '12%' } }),
-                        h('col', { style: { width: '24%' } }),
+                        REQ_COLUMNS.map((column) => h('col', { key: column.key, style: { width: reqFractions()[column.key] * 100 + '%' } })),
                       ),
                       h(
                         'thead',
@@ -10641,59 +10996,7 @@ window.__ModuleLoader__.load({
               setReqSelected([]);
             },
           }),
-          reqCell
-            ? (() => {
-                const width = 224;
-                const viewportW = typeof window !== 'undefined' ? window.innerWidth || 1200 : 1200;
-                const viewportH = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
-                const options = reqCell.options || [];
-                const estimated = Math.min(360, 52 + options.length * 34);
-                const left = clamp(reqCell.x, 8, Math.max(8, viewportW - width - 8));
-                const top = clamp(reqCell.y, 8, Math.max(8, viewportH - estimated - 8));
-                const label = reqCell.field === 'status' ? '修改需求状态' : reqCell.field === 'stage' ? '修改需求阶段' : '修改指派人';
-                return h(
-                  'div',
-                  { className: 'zt-popup-layer', onClick: () => setReqCell(null) },
-                  h(
-                    'div',
-                    {
-                      className: 'zt-popup zt-req-popup',
-                      style: { left: left + 'px', top: top + 'px', width: width + 'px' },
-                      role: 'menu',
-                      'aria-label': label,
-                      onClick: (event) => event.stopPropagation(),
-                    },
-                    h('div', { className: 'zt-popup-head' }, label),
-                    h('div', { className: 'zt-req-popup-task', title: reqCell.item.title }, reqCell.item.title),
-                    reqCell.error ? h('div', { className: 'zt-cal-status-error' }, reqCell.error) : null,
-                    reqCell.busy
-                      ? h('div', { className: 'zt-popup-loading' }, '保存中…')
-                      : options.length
-                        ? h(
-                            'div',
-                            { className: 'zt-popup-list' },
-                            options.map((option) => {
-                              const active = String(option.value) === String(reqCell.current);
-                              return h(
-                                'button',
-                                {
-                                  key: option.value,
-                                  type: 'button',
-                                  role: 'menuitemradio',
-                                  'aria-checked': active ? 'true' : 'false',
-                                  className: 'zt-popup-item' + (active ? ' zt-popup-item-active' : ''),
-                                  disabled: active,
-                                  onClick: () => applyReqCell(option),
-                                },
-                                option.label,
-                              );
-                            }),
-                          )
-                        : h('div', { className: 'zt-popup-loading' }, '暂无可选项'),
-                  ),
-                );
-              })()
-            : null,
+          renderReqCellPopup(),
         );
       };
 
@@ -11005,6 +11308,29 @@ window.__ModuleLoader__.load({
           setIterSelected((prev) => (checked ? (prev.includes(id) ? prev : prev.concat([id])) : prev.filter((value) => value !== id)));
         const togglePageSelect = (ids, checked) =>
           setIterSelected((prev) => (checked ? [...new Set(prev.concat(ids))] : prev.filter((value) => !ids.includes(value))));
+        const ITER_COLUMNS = [
+          { key: 'id', width: 6, min: 56 },
+          { key: 'name', width: 18, min: 140 },
+          { key: 'status', width: 6, min: 76 },
+          { key: 'delayed', width: 6, min: 76 },
+          { key: 'begin', width: 9.5, min: 96 },
+          { key: 'end', width: 9.5, min: 96 },
+          { key: 'project', width: 9, min: 100 },
+          { key: 'storyCount', width: 6, min: 62 },
+          { key: 'bugCount', width: 6, min: 62 },
+          { key: 'taskCount', width: 6, min: 62 },
+          { key: 'buildCount', width: 6, min: 62 },
+          { key: 'testtaskCount', width: 6, min: 66 },
+          { key: 'testreportCount', width: 6, min: 70 },
+        ];
+        const iterFractions = () => {
+          const out = {};
+          for (const column of ITER_COLUMNS) {
+            const value = iterColWidths[column.key];
+            out[column.key] = typeof value === 'number' && value > 0 && value < 1 ? value : column.width / 100;
+          }
+          return out;
+        };
         const iterTh = (key, label, className) =>
           h(
             'th',
@@ -11017,6 +11343,23 @@ window.__ModuleLoader__.load({
                 ? h('span', { className: 'zt-sort', 'aria-hidden': true }, h(GlyphIcon, { name: iterSort.dir === 1 ? 'arrow-up' : 'arrow-down', size: 16 }))
                 : null,
             ),
+            h('span', {
+              className: 'zt-col-resize',
+              title: '拖动调整列宽，双击恢复默认',
+              onMouseDown: (event) =>
+                startFractionColResize(event, {
+                  key,
+                  columns: ITER_COLUMNS,
+                  widths: iterColWidths,
+                  setWidths: setIterColWidths,
+                  storageKey: 'dsh-zentao-iter-col-widths-v1',
+                }),
+              onDoubleClick: () =>
+                setIterColWidths(() => {
+                  saveColFractions('dsh-zentao-iter-col-widths-v1', {});
+                  return {};
+                }),
+            }),
           );
         const bulkBar = iterSelected.length
           ? h(
@@ -11156,19 +11499,7 @@ window.__ModuleLoader__.load({
                         'colgroup',
                         null,
                         h('col', { style: { width: '36px' } }),
-                        h('col', { style: { width: '6%' } }),
-                        h('col', { style: { width: '18%' } }),
-                        h('col', { style: { width: '6%' } }),
-                        h('col', { style: { width: '6%' } }),
-                        h('col', { style: { width: '9.5%' } }),
-                        h('col', { style: { width: '9.5%' } }),
-                        h('col', { style: { width: '9%' } }),
-                        h('col', { style: { width: '6%' } }),
-                        h('col', { style: { width: '6%' } }),
-                        h('col', { style: { width: '6%' } }),
-                        h('col', { style: { width: '6%' } }),
-                        h('col', { style: { width: '6%' } }),
-                        h('col', { style: { width: '6%' } }),
+                        ITER_COLUMNS.map((column) => h('col', { key: column.key, style: { width: iterFractions()[column.key] * 100 + '%' } })),
                       ),
                       h(
                         'thead',
@@ -11250,17 +11581,26 @@ window.__ModuleLoader__.load({
                               'td',
                               { className: 'zt-iter-col-status' },
                               h(
-                                'span',
+                                'button',
                                 {
-                                  className:
-                                    'zt-tag ' +
-                                    (item.status === 'doing'
-                                      ? 'zt-tag-primary'
-                                      : item.status === 'suspended'
-                                        ? 'zt-tag-warning'
-                                        : 'zt-tag-default'),
+                                  type: 'button',
+                                  className: 'zt-iter-status-btn',
+                                  title: '点击修改迭代状态',
+                                  onClick: (event) => openReqCell(event, item, 'iterStatus'),
                                 },
-                                item.statusText || EXEC_STATUS_TEXT[item.status] || item.status || '—',
+                                h(
+                                  'span',
+                                  {
+                                    className:
+                                      'zt-tag ' +
+                                      (item.status === 'doing'
+                                        ? 'zt-tag-primary'
+                                        : item.status === 'suspended'
+                                          ? 'zt-tag-warning'
+                                          : 'zt-tag-default'),
+                                  },
+                                  item.statusText || EXEC_STATUS_TEXT[item.status] || item.status || '—',
+                                ),
                               ),
                             ),
                             h(
@@ -11268,8 +11608,34 @@ window.__ModuleLoader__.load({
                               { className: 'zt-iter-col-delayed' },
                               item.delayed ? h('span', { className: 'zt-iter-delayed-tag' }, '延期') : h('span', { className: 'zt-iter-dash' }, '—'),
                             ),
-                            h('td', { className: 'zt-iter-col-date' }, item.begin || '—'),
-                            h('td', { className: 'zt-iter-col-date' }, item.end || '—'),
+                            h(
+                              'td',
+                              { className: 'zt-iter-col-date' },
+                              h(
+                                'button',
+                                {
+                                  type: 'button',
+                                  className: 'zt-iter-date-btn',
+                                  title: '点击修改迭代起止日期',
+                                  onClick: (event) => openReqCell(event, item, 'iterDates'),
+                                },
+                                item.begin || '—',
+                              ),
+                            ),
+                            h(
+                              'td',
+                              { className: 'zt-iter-col-date' },
+                              h(
+                                'button',
+                                {
+                                  type: 'button',
+                                  className: 'zt-iter-date-btn',
+                                  title: '点击修改迭代起止日期',
+                                  onClick: (event) => openReqCell(event, item, 'iterDates'),
+                                },
+                                item.end || '—',
+                              ),
+                            ),
                             h('td', { className: 'zt-iter-col-project', title: item.projectName || '' }, item.projectName || '—'),
                             iterCountCell(item, item.storyCount, '需求', 'story'),
                             iterCountCell(item, item.bugCount, 'BUG', 'bug'),
@@ -11297,6 +11663,7 @@ window.__ModuleLoader__.load({
               setIterSelected([]);
             },
           }),
+          renderReqCellPopup(),
         );
       };
 
@@ -12522,16 +12889,10 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { className: 'zt-main-actions' },
-              h(
-                'span',
-                {
-                  className: 'zt-current',
-                  title: selection.executionId
-                    ? (selection.projectName ? selection.projectName + ' / ' : '') + selection.executionName + '（#' + selection.executionId + '）'
-                    : '未选择迭代',
-                },
-                selection.executionId ? selection.executionName + '（#' + selection.executionId + '）' : '未选择迭代',
-              ),
+              renderJumpBack(() => {
+                setSelection({ projectId: 0, projectName: '', executionId: 0, executionName: '' });
+                setItems({ story: [], bug: [], task: [], testtask: [], report: [] });
+              }),
               nativeMode && layoutSvc && typeof layoutSvc.selectPanel === 'function'
                 ? h(
                     'button',
@@ -13823,7 +14184,7 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-empty{padding:16px;color:var(--td-text-color-placeholder);text-align:center;font:var(--td-font-body-medium)}
 .zt-empty-sm{padding:4px 8px;text-align:left;font:var(--td-font-body-small)}
 .zt-main-head{display:flex;align-items:flex-end;justify-content:space-between;gap:8px;padding:0 16px;border-bottom:1px solid var(--td-component-stroke);min-height:48px;min-width:0;overflow:hidden;-webkit-app-region:drag}
-.zt-tabs{display:flex;align-items:stretch;gap:0;flex:0 0 auto;min-width:0;align-self:stretch;-webkit-app-region:no-drag;overflow-x:auto;scrollbar-width:none}
+.zt-tabs{display:flex;align-items:stretch;gap:0;flex:1 1 auto;min-width:0;align-self:stretch;-webkit-app-region:no-drag;overflow-x:auto;scrollbar-width:none}
 .zt-tabs::-webkit-scrollbar{display:none}
 .zt-tab{position:relative;display:inline-flex;align-items:center;gap:6px;height:48px;padding:0 16px;border:0;background:transparent;color:var(--td-text-color-secondary);cursor:pointer;font:var(--td-font-body-medium);white-space:nowrap;transition:background-color .2s linear}
 .zt-tab:hover{background:var(--td-bg-color-container-hover)}
@@ -13832,7 +14193,7 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-tab-active:after{content:'';position:absolute;left:12px;right:12px;bottom:0;height:3px;border-radius:var(--td-radius-small) var(--td-radius-small) 0 0;background:var(--td-brand-color)}
 .zt-count{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;padding:0 6px;border-radius:var(--zt-radius);background:var(--td-bg-color-secondarycontainer);color:var(--td-text-color-secondary);font:var(--td-font-body-small);font-size:12px;line-height:18px}
 .zt-tab-active .zt-count{background:var(--td-brand-color-light);color:var(--td-brand-color)}
-.zt-main-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0;flex:0 1 auto;padding:8px 0;margin-left:auto;-webkit-app-region:no-drag}
+.zt-main-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0;flex:0 0 auto;padding:8px 0;margin-left:auto;-webkit-app-region:no-drag}
 .zt-view-switch{display:inline-flex;align-items:center;flex:0 0 auto;gap:2px;padding:2px;border:1px solid var(--td-border-level-2-color);border-radius:var(--td-radius-round,999px);background:var(--td-bg-color-container);-webkit-app-region:no-drag}
 .zt-view-btn{height:24px;padding:0 10px;border:0;border-radius:var(--td-radius-round,999px);background:transparent;color:var(--td-text-color-secondary);cursor:pointer;font-size:12px;line-height:24px;white-space:nowrap;transition:background-color .15s,color .15s}
 .zt-view-btn:hover{color:var(--td-text-color-primary)}
@@ -13856,6 +14217,14 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-iter-col-name{width:18%}
 .zt-iter-col-delayed{width:6%;text-align:center}
 .zt-iter-col-date{width:9.5%;white-space:nowrap;color:var(--td-text-color-secondary)}
+.zt-iter-date-btn{padding:2px 6px;border:1px solid transparent;border-radius:6px;background:none;font:inherit;color:inherit;cursor:pointer;font-variant-numeric:tabular-nums}
+.zt-iter-date-btn:hover{border-color:var(--td-component-stroke);color:var(--td-text-color-primary)}
+.zt-iter-date-btn:focus-visible{outline:2px solid var(--td-brand-color-focus);outline-offset:1px}
+.zt-req-date-form{display:flex;flex-direction:column;gap:8px;padding:6px 10px 10px}
+.zt-req-date-row{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--td-text-color-secondary)}
+.zt-req-date-label{flex:0 0 28px}
+.zt-req-date-input{flex:1 1 auto;min-width:0;height:28px;padding:0 8px;border:1px solid var(--td-component-stroke);border-radius:6px;background:var(--td-bg-color-container);color:var(--td-text-color-primary);font:inherit}
+.zt-req-date-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:2px}
 .zt-iter-col-project{width:9%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--td-text-color-secondary)}
 .zt-iter-col-count{width:7%;text-align:center;white-space:nowrap;font-variant-numeric:tabular-nums}
 .zt-iter-count-link{font:inherit;font-variant-numeric:tabular-nums;color:var(--td-text-color-primary);background:none;border:0;padding:0 4px;border-radius:4px;cursor:pointer;text-decoration:none;line-height:inherit}
@@ -13887,6 +14256,9 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-req-iter{display:flex;align-items:center;gap:6px;min-width:0}
 .zt-req-iter-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .zt-req-delayed{flex:none;background:#e34d59;color:#fff;font-size:10px;line-height:16px;padding:0 5px;border-radius:3px;font-weight:500}
+.zt-iter-status-btn{display:inline-flex;padding:0;border:0;background:none;font:inherit;cursor:pointer;border-radius:6px}
+.zt-iter-status-btn:hover .zt-tag{box-shadow:0 0 0 2px color-mix(in srgb,var(--td-brand-color) 22%,transparent)}
+.zt-iter-status-btn:focus-visible{outline:2px solid var(--td-brand-color-focus);outline-offset:2px}
 .zt-team-wrap{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--td-bg-color-container);overflow:hidden}
 .zt-team{flex:1;min-height:0;display:flex;flex-direction:column;padding:0;gap:0;min-width:0}
 .zt-team-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;flex:0 0 auto;padding:0 16px 6px;border-bottom:1px solid var(--td-component-stroke);-webkit-app-region:drag}
@@ -13896,6 +14268,7 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-table.zt-table-team.zt-bug-table{min-width:0}
 .zt-bug-col-exec{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .zt-bug-col-resolved{white-space:nowrap;font-variant-numeric:tabular-nums}
+.zt-team-col-deadline{white-space:nowrap;font-variant-numeric:tabular-nums}
 .zt-bug-range-label{min-width:auto;margin-left:4px}
 .zt-bug-range-sep{color:var(--td-text-color-placeholder)}
 .zt-bug-date{width:136px}
@@ -14023,9 +14396,11 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-ai-chip-value{font-size:13px;font-weight:700;color:var(--td-text-color-primary);font-variant-numeric:tabular-nums}
 .zt-ai-chip-alert{color:var(--td-error-color)}
 .zt-ai-tone-alert{color:var(--td-error-color);font-weight:700}
+.zt-ai-tone-warn{color:var(--td-warning-color);font-weight:700}
 .zt-ai-inline-link{font:inherit;padding:0;margin:0 1px;border:0;background:none;color:var(--td-text-color-brand);font-weight:600;cursor:pointer}
 .zt-ai-inline-link:hover{color:var(--td-brand-color-hover);text-decoration:underline}
 .zt-ai-inline-link.zt-ai-tone-alert{color:var(--td-error-color)}
+.zt-ai-inline-link.zt-ai-tone-warn{color:var(--td-warning-color)}
 .zt-ai-inline-link.zt-ai-tone-alert:hover{color:var(--td-error-color);text-decoration:underline}
 .zt-ai-inline-link:focus-visible{outline:2px solid var(--td-brand-color-focus);outline-offset:1px;border-radius:3px}
 .zt-ai-face{flex:0 0 auto;width:150px;height:150px;display:flex;justify-content:center;align-items:flex-end;cursor:pointer;border-radius:16px;transition:transform .18s ease,filter .18s ease}

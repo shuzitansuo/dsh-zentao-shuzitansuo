@@ -1,6 +1,6 @@
 {
-  "version": "0.2.21",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.21.zip",
-  "notes": "月度口径拆开：月末最后一个工作日只展示本月，月初第一个工作日只展示上月。",
-  "sha256": "b77dbd751b7efed4c1faf4bcc8ee5e94af1fda191a84eb1a3ec4e43fb2ec68be"
+  "version": "0.2.22",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.22.zip",
+  "notes": "0.2.22：小助理表情扩充到 13 个并固定高度、迭代起止日期可改、列表列宽全部可拖并记住、默认视图增加日历与 BUG 等",
+  "sha256": "aee8f5355f2b1d066133ff85aefec850a2f192a09e0a463fd4477171f4190487"
 }

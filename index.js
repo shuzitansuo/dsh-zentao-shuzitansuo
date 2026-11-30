@@ -1448,6 +1448,53 @@ export function apply(ctx, config = {}) {
       }
     }
 
+    if (method === 'POST' && path === 'execution-status') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const id = Number(body.id);
+      const status = String(body.status || '').trim();
+      if (!id || !status) {
+        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+        res.end('{"ok":false,"error":"参数不完整"}');
+        return;
+      }
+      try {
+        const result = await client.updateExecutionStatus(id, status);
+        invalidate('exec:');
+        invalidate('items:');
+        invalidate('team-iterations');
+        invalidate('team-brief');
+        invalidate('dashboard');
+        invalidate('burn:');
+        return json(res, 200, result);
+      } catch (error) {
+        return json(res, 200, { ok: false, error: (error && error.message) || String(error) });
+      }
+    }
+
+    if (method === 'POST' && path === 'execution-dates') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const id = Number(body.id);
+      const begin = String(body.begin || '').trim();
+      const end = String(body.end || '').trim();
+      if (!id || !begin || !end) {
+        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+        res.end('{"ok":false,"error":"参数不完整"}');
+        return;
+      }
+      try {
+        const result = await client.updateExecutionDates(id, begin, end);
+        invalidate('exec:');
+        invalidate('items:');
+        invalidate('team-iterations');
+        invalidate('team-brief');
+        invalidate('dashboard');
+        invalidate('burn:');
+        return json(res, 200, result);
+      } catch (error) {
+        return json(res, 200, { ok: false, error: (error && error.message) || String(error) });
+      }
+    }
+
     if (method === 'POST' && path === 'status') {
       const body = JSON.parse((await readBody(req)) || '{}');
       const result = await changeStatus(client, body, STATUS_OPTIONS);
