@@ -1,7 +1,7 @@
 {
-  "version": "0.2.25",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.25.zip",
-  "notes": "0.2.25：新建任务的指派人修复（标题自动匹配迭代后不再为空、默认指派给自己、迭代团队为空时从已有任务收集成员）；子任务勾选框可点击区域放大并即时生效；日视图已完成任务可点复选框改回进行中；添加待办未写时间时自动排到当前时间之后；需求名称单行省略；日历卡片配色与深色文字调整。",
-  "sha256": "eb75d96caf2782e3ee5dfff5ffea63a7433ae16d7007419142783665ea000d74",
-  "size": 780990
+  "version": "0.2.26",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.26.zip",
+  "notes": "日历双击卡片改名；需求视图按阶段排序、去延期标签；标题转义字符还原；新建任务弹窗自动匹配迭代防抖",
+  "sha256": "962e07a717d6e25d5bc32410cd2ada8a31d02f158b8a1ec850c295326b024f07",
+  "size": 782392
 }

@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION = 'v0.2.25';
+    const PLUGIN_VERSION = 'v0.2.26';
     const HEADERS = { 'x-zentao-client': '1' };
     const LAYOUT_KEY = 'dsh-zentao-layout-v1';
     const LAYOUT_VERSION = 2;
@@ -75,6 +75,23 @@ window.__ModuleLoader__.load({
 
     let seq = 0;
     const uid = (p) => (p || 'id') + '-' + Date.now().toString(36) + '-' + seq++;
+
+    // 禅道某些字段返回的是转义 HTML（&quot; 等），展示前统一还原
+    const decodeEntities = (value) => {
+      const text = String(value == null ? '' : value);
+      if (!text || text.indexOf('&') < 0) return text;
+      return text
+        .replace(/&quot;/gi, '"')
+        .replace(/&#0*39;/g, "'")
+        .replace(/&apos;/gi, "'")
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&#0*32;/g, ' ')
+        .replace(/&amp;/gi, '&');
+    };
+    const decodeRowTitles = (rows, key) =>
+      (rows || []).map((row) => (row && row[key] ? Object.assign({}, row, { [key]: decodeEntities(row[key]) }) : row));
 
     async function api(path, options) {
       const res = await fetch(path, Object.assign({ headers: HEADERS }, options));
@@ -1559,7 +1576,8 @@ window.__ModuleLoader__.load({
       const [reqFilters, setReqFilters] = useState({ execution: '', member: '', status: '', stage: '', q: '', closedFrom: '', closedTo: '' });
       const [reqPage, setReqPage] = useState(1);
       const [reqPageSize, setReqPageSize] = useState(20);
-      const [reqSort, setReqSort] = useState({ key: 'id', dir: 1 });
+      // 默认按状态排：已激活（active）在前，其余按 变更 > 研发中… 的固定优先级
+      const [reqSort, setReqSort] = useState({ key: 'status', dir: 1 });
       const [reqSelected, setReqSelected] = useState([]);
       const [reqBulkBusy, setReqBulkBusy] = useState(false);
       const [reqCell, setReqCell] = useState(null);
@@ -1665,6 +1683,9 @@ window.__ModuleLoader__.load({
       const teamSeqRef = useRef(0);
       const reqBusyRef = useRef(false);
       const reqSeqRef = useRef(0);
+      // 新建任务弹窗：标题自动匹配迭代的防抖计时器 + 上一次已加载候选的迭代 id
+      const taskTitleMatchTimerRef = useRef(null);
+      const taskMatchedExecRef = useRef('');
       const iterBusyRef = useRef(false);
       const iterSeqRef = useRef(0);
       const teamFreshAtRef = useRef(0);
@@ -2116,6 +2137,8 @@ window.__ModuleLoader__.load({
       const [dshLeftCollapsed, setDshLeftCollapsed] = useState(false);
       const [cellEditor, setCellEditor] = useState(null);
       const [calendarStatusMenu, setCalendarStatusMenu] = useState(null);
+      // 双击任务卡片改名：{ id, value, saving }
+      const [dayTitleEdit, setDayTitleEdit] = useState(null);
       const [calendarTaskMenu, setCalendarTaskMenu] = useState(null);
       const [statusMenu, setStatusMenu] = useState(null);
       const [actionError, setActionError] = useState('');
@@ -2930,7 +2953,7 @@ window.__ModuleLoader__.load({
           // 时间戳同时绕过浏览器 HTTP 缓存；fresh=1 让宿主跳过 60 秒缓存
           const res = await api('/zentao/api/my-tasks?fresh=' + (fresh ? '1' : '0') + '&t=' + Date.now());
           if (!res || !res.ok) throw new Error((res && res.error) || '读取我的任务失败');
-          setMyTasks({ loading: false, error: '', tasks: res.tasks || [] });
+          setMyTasks({ loading: false, error: '', tasks: decodeRowTitles(res.tasks || [], 'title') });
         } catch (error) {
           setMyTasks((prev) => Object.assign({}, prev, { loading: false, error: error.message }));
         }
@@ -3272,6 +3295,39 @@ window.__ModuleLoader__.load({
         } finally {
           setCompletingTasks((prev) => prev.filter((id) => id !== task.id));
         }
+      };
+
+      const commitDayTaskTitle = async () => {
+        const edit = dayTitleEdit;
+        if (!edit || edit.saving) return;
+        const nextName = String(edit.value || '').trim();
+        const task = (myTasks.tasks || []).find((item) => String(item.id) === String(edit.id));
+        if (!nextName || (task && nextName === String(task.title || ''))) {
+          setDayTitleEdit(null);
+          return;
+        }
+        setDayTitleEdit(Object.assign({}, edit, { saving: true }));
+        const res = await api('/zentao/api/task-rename', {
+          method: 'POST',
+          headers: Object.assign({}, HEADERS, { 'content-type': 'application/json' }),
+          body: JSON.stringify({ id: edit.id, name: nextName }),
+        }).catch((error) => ({ ok: false, error: error.message }));
+        if (!res || !res.ok) {
+          setActionError((res && res.error) || '修改任务名称失败');
+          setDayTitleEdit(null);
+          loadMyTasks(true);
+          return;
+        }
+        setMyTasks((prev) =>
+          Object.assign({}, prev, {
+            tasks: (prev.tasks || []).map((item) => (String(item.id) === String(edit.id) ? Object.assign({}, item, { title: nextName }) : item)),
+          }),
+        );
+        setDayTitleEdit(null);
+        loadMyTasks(true);
+        loadDashboard(true);
+        if (selection.executionId) loadItems(selection.executionId, true);
+        if (dayTaskId && String(dayTaskId) === String(edit.id)) refreshDayTaskDetail(edit.id);
       };
 
       // 已完成的任务点前面的复选框 → 回到「进行中」
@@ -4442,7 +4498,7 @@ window.__ModuleLoader__.load({
           setTeamTasks({
             loading: false,
             error: '',
-            rows: res.rows || [],
+            rows: decodeRowTitles(res.rows || [], 'title'),
             cards: res.cards || [],
             members: res.members || [],
             executions: res.executions || [],
@@ -4473,7 +4529,7 @@ window.__ModuleLoader__.load({
         try {
           const res = await api('/zentao/api/team-bugs' + (fresh ? '?fresh=1' : '?t=' + Date.now()));
           if (!res || !res.ok) throw new Error((res && res.error) || '读取 BUG 失败');
-          setTeamBugs({ loading: false, error: '', bugs: res.bugs || [], loaded: true });
+          setTeamBugs({ loading: false, error: '', bugs: decodeRowTitles(res.bugs || [], 'title'), loaded: true });
         } catch (error) {
           setTeamBugs((prev) => Object.assign({}, prev, { loading: false, error: error.message }));
         }
@@ -4494,9 +4550,9 @@ window.__ModuleLoader__.load({
           setTeamStories({
             loading: false,
             error: '',
-            stories: res.stories || [],
+            stories: decodeRowTitles(res.stories || [], 'title'),
             members: res.members || [],
-            iterations: res.iterations || [],
+            iterations: (res.iterations || []).map((row) => (row && row.name ? Object.assign({}, row, { name: decodeEntities(row.name) }) : row)),
             loaded: true,
           });
           setReqPage(1);
@@ -4524,7 +4580,7 @@ window.__ModuleLoader__.load({
           const res = await api('/zentao/api/team-iterations' + suffix, { signal: controller.signal });
           if (seq !== iterSeqRef.current) return;
           if (!res || !res.ok) throw new Error((res && res.error) || '读取迭代失败');
-          setTeamIterations({ loading: false, error: '', iterations: res.iterations || [], loaded: true });
+          setTeamIterations({ loading: false, error: '', iterations: (res.iterations || []).map((row) => (row && row.name ? Object.assign({}, row, { name: decodeEntities(row.name) }) : row)), loaded: true });
           setIterPage(1);
           setIterSelected([]);
         } catch (error) {
@@ -6972,7 +7028,14 @@ window.__ModuleLoader__.load({
                         : undefined,
                       onDragEnd: isWeek ? endCalendarTaskDrag : undefined,
                       onClick: (event) => event.stopPropagation(),
-                      onDoubleClick: (event) => event.stopPropagation(),
+                      onDoubleClick: (event) => {
+                        event.stopPropagation();
+                        event.preventDefault();
+                        setSelectedDate(key);
+                        setCalendarMode('day');
+                        setActionError('');
+                        setDayTitleEdit({ id: task.id, value: task.title || '', saving: false });
+                      },
                     },
                     task.title,
                   );
@@ -6990,7 +7053,15 @@ window.__ModuleLoader__.load({
                         onDragEnd: endCalendarTaskDrag,
                         onDragOver: (event) => overCalendarTask(event, task, key),
                         onDrop: (event) => dropCalendarTask(event, task, key),
-                        onDoubleClick: (event) => event.stopPropagation(),
+                        onDoubleClick: (event) => {
+                          // 双击周视图的卡片：跳到当天日视图并直接进入改名
+                          event.stopPropagation();
+                          event.preventDefault();
+                          setSelectedDate(key);
+                          setCalendarMode('day');
+                          setActionError('');
+                          setDayTitleEdit({ id: task.id, value: task.title || '', saving: false });
+                        },
                         onContextMenu: (event) => openCalendarTaskMenu(event, task, key),
                       },
                       isInactive
@@ -7292,7 +7363,12 @@ window.__ModuleLoader__.load({
               },
               onPointerEnter: () => prefetchDayDetail(task.id),
               onPointerDown: (event) => beginDayMove(event, block),
-              onDoubleClick: (event) => event.stopPropagation(),
+              onDoubleClick: (event) => {
+                event.stopPropagation();
+                event.preventDefault();
+                setActionError('');
+                setDayTitleEdit({ id: task.id, value: task.title || '', saving: false });
+              },
               onContextMenu: (event) => openCalendarTaskMenu(event, task, selectedDate),
             },
             h(
@@ -7310,7 +7386,35 @@ window.__ModuleLoader__.load({
                     onClick: (event) => event.stopPropagation(),
                     onChange: () => (task.done ? reopenTask(task) : completeTask(task)),
                   }),
-              h('span', { className: 'zt-day-event-title' }, task.title),
+              dayTitleEdit && String(dayTitleEdit.id) === String(task.id)
+                ? h('input', {
+                    className: 'zt-day-event-title-input',
+                    type: 'text',
+                    value: dayTitleEdit.value,
+                    autoFocus: true,
+                    disabled: Boolean(dayTitleEdit.saving),
+                    'aria-label': '修改任务名称',
+                    onPointerDown: (event) => event.stopPropagation(),
+                    onClick: (event) => event.stopPropagation(),
+                    onDoubleClick: (event) => event.stopPropagation(),
+                    onChange: (event) => {
+                      const value = event.target.value;
+                      setDayTitleEdit((prev) => (prev ? Object.assign({}, prev, { value }) : prev));
+                    },
+                    onKeyDown: (event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        commitDayTaskTitle();
+                      } else if (event.key === 'Escape') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setDayTitleEdit(null);
+                      }
+                    },
+                    onBlur: () => commitDayTaskTitle(),
+                  })
+                : h('span', { className: 'zt-day-event-title', title: '双击改名称' }, task.title),
             ),
             h('span', { className: 'zt-day-event-time' }, clockText(preview.start) + '–' + clockText(preview.end)),
             h(
@@ -7925,6 +8029,9 @@ window.__ModuleLoader__.load({
                               })
                             : prev,
                         );
+                        // 手动选过之后，标题匹配不再覆盖，并记住这次已加载过候选的迭代
+                        if (taskTitleMatchTimerRef.current) clearTimeout(taskTitleMatchTimerRef.current);
+                        taskMatchedExecRef.current = String(executionId);
                         loadTaskModalUsers(executionId);
                         loadTaskModalStories(executionId);
                       },
@@ -8177,30 +8284,32 @@ window.__ModuleLoader__.load({
                   autoFocus: true,
                   onChange: (event) => {
                     const value = event.target.value;
-                    // 注意：匹配必须在 setState 之前算好，放进 updater 里算的话
-                    // updater 是渲染阶段才执行的，这里拿到的 matched 会是空 -> 指派人/需求永远不加载
-                    const current = taskModal;
-                    const matched =
-                      current && !current.iterationPicked && value.trim()
-                        ? matchIterationByTitle(value, current.iterations || [])
-                        : null;
-                    setTaskModal((prev) => {
-                      if (!prev) return prev;
-                      const patch = { title: value, error: '' };
-                      if (!prev.iterationPicked && matched) {
-                        patch.executionId = String(matched.id);
-                        patch.projectId = matched.projectId;
-                        patch.storyId = '';
-                        patch.storyQuery = '';
-                        patch.stories = [];
-                        patch.storyOpen = false;
-                      }
-                      return Object.assign({}, prev, patch);
-                    });
-                    if (matched) {
+                    // 标题先实时更新，避免输入卡顿
+                    setTaskModal((prev) => (prev ? Object.assign({}, prev, { title: value, error: '' }) : prev));
+                    // 自动匹配做防抖，并且只在「匹配到的迭代变了」时才重建候选，否则每敲一个字指派人下拉都会闪一下
+                    if (taskTitleMatchTimerRef.current) clearTimeout(taskTitleMatchTimerRef.current);
+                    taskTitleMatchTimerRef.current = setTimeout(() => {
+                      const current = taskModal;
+                      if (!current || current.iterationPicked || !value.trim()) return;
+                      const matched = matchIterationByTitle(value, current.iterations || []);
+                      if (!matched) return;
+                      const nextExecutionId = String(matched.id);
+                      if (nextExecutionId === String(current.executionId || '') && taskMatchedExecRef.current === nextExecutionId) return;
+                      taskMatchedExecRef.current = nextExecutionId;
+                      setTaskModal((prev) => {
+                        if (!prev || prev.iterationPicked) return prev;
+                        return Object.assign({}, prev, {
+                          executionId: nextExecutionId,
+                          projectId: matched.projectId,
+                          storyId: '',
+                          storyQuery: '',
+                          stories: [],
+                          storyOpen: false,
+                        });
+                      });
                       loadTaskModalUsers(matched.id);
                       loadTaskModalStories(matched.id);
-                    }
+                    }, 320);
                   },
                 }),
               ),
@@ -11202,7 +11311,35 @@ window.__ModuleLoader__.load({
           if (key === 'stage') return String(item.stageText || item.stage || '');
           return (item.iterations || []).map((execution) => execution.label).join(' / ');
         };
+        const reqStatusRank = (item) => {
+          const status = String(item.status || '').toLowerCase();
+          if (status === 'active') return 0;
+          if (status === 'reviewing' || status === 'changed') return 1;
+          if (status === 'draft') return 2;
+          if (status === 'closed') return 9;
+          return 3;
+        };
+        // 激活需求的内部顺序：已立项 → 研发中 → 研发完毕 → 测试中 → 测试完毕 → 验证中 → 验证完毕 → 其它
+        // 禅道需求的阶段顺序：未开始 → 已立项 → 研发中 → 研发完毕 → 测试中 → 测试完毕 → 验证中 → 验证完毕 → 已发布
+        const reqStageOrder = ['wait', 'projected', 'planned', 'developing', 'developed', 'testing', 'tested', 'verifying', 'verified', 'released'];
+        const reqStageRank = (item) => {
+          const stage = String(item.stage || '').toLowerCase();
+          const index = reqStageOrder.indexOf(stage);
+          return index >= 0 ? index : 99;
+        };
         const sorted = filtered.slice().sort((a, b) => {
+          if (reqSort.key === 'status') {
+            const rankDiff = (reqStatusRank(a) - reqStatusRank(b)) * reqSort.dir;
+            if (rankDiff !== 0) return rankDiff;
+            // 同是激活：按阶段固定顺序；同阶段再按 ID 升序
+            if (reqStatusRank(a) === 0) {
+              const stageDiff = (reqStageRank(a) - reqStageRank(b)) * reqSort.dir;
+              if (stageDiff !== 0) return stageDiff;
+              return (Number(a.id) - Number(b.id)) * reqSort.dir;
+            }
+            // 已关闭等：新的在前
+            return (Number(b.id) - Number(a.id)) * reqSort.dir;
+          }
           const av = sortValue(a, reqSort.key);
           const bv = sortValue(b, reqSort.key);
           if (av === '' && bv !== '') return 1;
@@ -11588,7 +11725,6 @@ window.__ModuleLoader__.load({
                                           title: execution.label + (execution.delayed ? ' · 已延期' : ''),
                                         },
                                         h('span', { className: 'zt-req-iter-label' }, execution.label),
-                                        execution.delayed ? h('span', { className: 'zt-req-delayed' }, '已延期') : null,
                                       ),
                                     ),
                                   )
@@ -14951,7 +15087,6 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-req-iters{display:flex;flex-direction:column;gap:2px;font-size:12px;line-height:18px;color:var(--td-text-color-secondary);white-space:normal;word-break:break-word}
 .zt-req-iter{display:flex;align-items:center;gap:6px;min-width:0}
 .zt-req-iter-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.zt-req-delayed{flex:none;background:#e34d59;color:#fff;font-size:10px;line-height:16px;padding:0 5px;border-radius:3px;font-weight:500}
 .zt-iter-status-btn{display:inline-flex;padding:0;border:0;background:none;font:inherit;cursor:pointer;border-radius:6px}
 .zt-iter-status-btn:hover .zt-tag{box-shadow:0 0 0 2px color-mix(in srgb,var(--td-brand-color) 22%,transparent)}
 .zt-iter-status-btn:focus-visible{outline:2px solid var(--td-brand-color-focus);outline-offset:2px}
@@ -15356,6 +15491,7 @@ body[data-ds-dark-theme] .zt-root .zt-cal-today .zt-cal-day-num{background:var(-
 .zt-day-event-check{width:12px;height:12px;margin:2px 0 0;flex:0 0 auto;accent-color:var(--td-brand-color);cursor:pointer}
 .zt-day-event-mark{width:12px;height:12px;margin:2px 0 0;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;font-size:9px;line-height:1}
 .zt-day-event-title{flex:1;min-width:0;font-size:12px;line-height:15px;font-weight:500;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-all}
+.zt-day-event-title-input{flex:1 1 auto;min-width:0;height:20px;padding:0 4px;border:1px solid var(--td-brand-color);border-radius:4px;background:var(--td-bg-color-container);font-size:12.5px;color:var(--td-text-color-primary);outline:none}
 .zt-day-event-time{display:block;margin-top:2px;font-size:10px;line-height:13px;color:var(--td-text-color-secondary);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .zt-day-event-short{display:flex;align-items:center;gap:6px;padding:2px 6px}
 .zt-day-event-short .zt-day-event-head{flex:1 1 auto;min-width:0;align-items:center;gap:4px}

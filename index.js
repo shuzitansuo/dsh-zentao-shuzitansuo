@@ -1218,6 +1218,19 @@ export function apply(ctx, config = {}) {
       }
     }
 
+    if (method === 'POST' && path === 'task-rename') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      try {
+        const result = await client.renameTask(Number(body.id), String(body.name || ''));
+        invalidate('items:');
+        invalidate('dashboard');
+        invalidateTeamTasks();
+        return json(res, 200, { ok: true, result });
+      } catch (error) {
+        return json(res, 200, { ok: false, error: error?.message || String(error) });
+      }
+    }
+
     if (method === 'POST' && path === 'task-assignee') {
       const body = JSON.parse((await readBody(req)) || '{}');
       try {
