@@ -270,17 +270,20 @@ export function apply(ctx, config = {}) {
     stateDir: path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'zentao'),
   });
 
-  const assignmentWatcher =
-    config.assignmentWatch === false
-      ? null
-      : createAssignmentWatcher({
-          client,
-          baseUrl: settings.baseUrl,
-          intervalMs: Number(config.assignmentIntervalMs) || 60000,
-          stateDir: path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'zentao'),
-        });
+  // 新指派提醒：cordis 里 assignmentWatch: false 视为彻底禁用；
+  // 否则由插件设置（settings.assignmentWatch = '1'/'0'）在运行期开关。
+  const watchAllowed = config.assignmentWatch !== false;
+  const watchEnabled = () => watchAllowed && String(settings.assignmentWatch ?? '1') !== '0';
+  const assignmentWatcher = watchAllowed
+    ? createAssignmentWatcher({
+        client,
+        baseUrl: settings.baseUrl,
+        intervalMs: Number(config.assignmentIntervalMs) || 60000,
+        stateDir: path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'zentao'),
+      })
+    : null;
   if (assignmentWatcher) {
-    assignmentWatcher.start();
+    if (watchEnabled()) assignmentWatcher.start();
     ctx.effect(() => () => assignmentWatcher.stop());
   }
 
@@ -578,24 +581,27 @@ export function apply(ctx, config = {}) {
 
     if (method === 'GET' && path === 'config') {
       // Expose the signed-in identity so the list can highlight "my" items.
-      let me = { account: config.account || '', realname: config.account || '' };
+      // 账号优先取「插件设置」里的 account（cordis.patch.yml 里通常留空，真实账号存在
+      // workbench-settings.json），再退回 cordis 配置。
+      const signedIn = String(settings.account || config.account || '');
+      let me = { account: signedIn, realname: signedIn };
       try {
-        me = await cached('me', 10 * 60 * 1000, async () => {
+        me = await cached('me:' + signedIn, 10 * 60 * 1000, async () => {
           try {
-            const res = await client.get('/api.php/v1/users/' + encodeURIComponent(config.account || ''));
+            const res = await client.get('/api.php/v1/users/' + encodeURIComponent(signedIn));
             const user = JSON.parse(res.text);
             return {
-              account: String(user.account || config.account || ''),
-              realname: String(user.realname || user.account || config.account || ''),
+              account: String(user.account || signedIn),
+              realname: String(user.realname || user.account || signedIn),
             };
           } catch (error) {
-            return { account: config.account || '', realname: config.account || '' };
+            return { account: signedIn, realname: signedIn };
           }
         });
       } catch (error) {
         /* keep the account fallback */
       }
-      return json(res, 200, { ok: true, chatMode, account: me.account, realname: me.realname });
+      return json(res, 200, { ok: true, chatMode, account: me.account, realname: me.realname, assignmentWatch: watchEnabled() });
     }
 
     if (method === 'GET' && path === 'assignments') {
@@ -996,6 +1002,7 @@ export function apply(ctx, config = {}) {
           deepseekBaseUrl: settings.deepseekBaseUrl,
           deepseekModel: settings.deepseekModel,
           hasDeepseekKey: Boolean(settings.deepseekApiKey),
+          assignmentWatch: watchEnabled(),
         },
       });
     }
@@ -1010,6 +1017,7 @@ export function apply(ctx, config = {}) {
         if (body.clearDeepseekKey === true) settings.deepseekApiKey = '';
         if (body.deepseekBaseUrl) settings.deepseekBaseUrl = String(body.deepseekBaseUrl).replace(/\/+$/, '');
         if (body.deepseekModel) settings.deepseekModel = String(body.deepseekModel);
+        if (typeof body.assignmentWatch === 'boolean') settings.assignmentWatch = body.assignmentWatch ? '1' : '0';
         saveSettings(Object.assign({}, settings));
         client.applyCredentials({
           baseUrl: settings.baseUrl,
@@ -1018,6 +1026,10 @@ export function apply(ctx, config = {}) {
         });
         directLlm = buildDirectLlm();
         cache.clear();
+        if (assignmentWatcher) {
+          if (watchEnabled()) assignmentWatcher.start();
+          else assignmentWatcher.stop();
+        }
         if (assignmentWatcher && typeof assignmentWatcher.setBaseUrl === 'function') {
           assignmentWatcher.setBaseUrl(settings.baseUrl);
         }
@@ -1030,6 +1042,7 @@ export function apply(ctx, config = {}) {
             deepseekBaseUrl: settings.deepseekBaseUrl,
             deepseekModel: settings.deepseekModel,
             hasDeepseekKey: Boolean(settings.deepseekApiKey),
+            assignmentWatch: watchEnabled(),
           },
         });
       } catch (error) {

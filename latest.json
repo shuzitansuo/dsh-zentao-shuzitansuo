@@ -1,7 +1,7 @@
 {
-  "version": "0.2.24",
-  "notes": "修正任务/需求列表接口报错（列表一直转圈/0 条）、下午提醒只统计今天要做的任务、个人统计口径按「指派给我且未完成」、日历任务卡片改为苹果日历配色、新建任务按标题自动匹配迭代、BUG 与需求的日期列只显示月-日",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.24.zip",
-  "sha256": "cea5c8003a374494e2583c12dffdbaf20dfcaac9e9db205071acbc3f8997014d",
-  "size": 776200
+  "version": "0.2.25",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.25.zip",
+  "notes": "0.2.25：新建任务的指派人修复（标题自动匹配迭代后不再为空、默认指派给自己、迭代团队为空时从已有任务收集成员）；子任务勾选框可点击区域放大并即时生效；日视图已完成任务可点复选框改回进行中；添加待办未写时间时自动排到当前时间之后；需求名称单行省略；日历卡片配色与深色文字调整。",
+  "sha256": "eb75d96caf2782e3ee5dfff5ffea63a7433ae16d7007419142783665ea000d74",
+  "size": 780990
 }

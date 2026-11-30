@@ -1,6 +1,6 @@
 {
   "name": "dsh-zentao-workbench",
-  "version": "0.2.24",
+  "version": "0.2.25",
   "private": true,
   "type": "module",
   "description": "禅道 AI 工作台：项目/迭代树、需求与 BUG 列表、DeepSeek 会话与录入",
