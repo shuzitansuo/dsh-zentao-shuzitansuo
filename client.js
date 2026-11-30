@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION = 'v0.2.22';
+    const PLUGIN_VERSION = 'v0.2.23';
     const HEADERS = { 'x-zentao-client': '1' };
     const LAYOUT_KEY = 'dsh-zentao-layout-v1';
     const LAYOUT_VERSION = 2;
@@ -333,6 +333,13 @@ window.__ModuleLoader__.load({
       }
     }
 
+    const CALENDAR_MODE_KEY = 'dsh-zentao-calendar-mode-v1';
+    const CALENDAR_MODE_OPTIONS = [
+      { value: 'week', label: '周视图' },
+      { value: 'month', label: '月视图' },
+      { value: 'day', label: '日视图' },
+    ];
+
     const DEFAULT_VIEW_KEY = 'dsh-zentao-default-view-v1';
     const DEFAULT_VIEW_OPTIONS = [
       { value: 'dashboard', label: '仪表盘' },
@@ -379,6 +386,25 @@ window.__ModuleLoader__.load({
         return DEFAULT_VIEW_OPTIONS.some((item) => item.value === value) ? value : 'dashboard';
       } catch (error) {
         return 'dashboard';
+      }
+    }
+
+    function loadCalendarMode() {
+      try {
+        const value = localStorage.getItem(CALENDAR_MODE_KEY);
+        return CALENDAR_MODE_OPTIONS.some((item) => item.value === value) ? value : 'week';
+      } catch (error) {
+        return 'week';
+      }
+    }
+
+    function saveCalendarMode(value) {
+      try {
+        if (CALENDAR_MODE_OPTIONS.some((item) => item.value === value)) {
+          localStorage.setItem(CALENDAR_MODE_KEY, value);
+        }
+      } catch (error) {
+        /* storage may be unavailable */
       }
     }
 
@@ -1709,7 +1735,7 @@ window.__ModuleLoader__.load({
         const now = new Date();
         return { year: now.getFullYear(), month: now.getMonth() + 1 };
       });
-      const [calendarMode, setCalendarMode] = useState('week');
+      const [calendarMode, setCalendarMode] = useState(() => loadCalendarMode());
       const [showDoneTasks, setShowDoneTasks] = useState(() => {
         try {
           return localStorage.getItem('dsh-zentao-calendar-done-v1') !== '0';
@@ -2130,6 +2156,7 @@ window.__ModuleLoader__.load({
         deepseekBaseUrl: 'https://api.deepseek.com',
         deepseekModel: 'deepseek-chat',
         defaultView: loadDefaultView(),
+        calendarMode: loadCalendarMode(),
         hasPassword: false,
         hasDeepseekKey: false,
       });
@@ -2987,6 +3014,7 @@ window.__ModuleLoader__.load({
             deepseekBaseUrl: data.deepseekBaseUrl || 'https://api.deepseek.com',
             deepseekModel: data.deepseekModel || 'deepseek-chat',
             defaultView: loadDefaultView(),
+        calendarMode: loadCalendarMode(),
             hasPassword: Boolean(data.hasPassword),
             hasDeepseekKey: Boolean(data.hasDeepseekKey),
           });
@@ -3024,6 +3052,7 @@ window.__ModuleLoader__.load({
           });
           if (!res || !res.ok) throw new Error((res && res.error) || '保存设置失败');
           saveDefaultView(settingsForm.defaultView || 'dashboard');
+          saveCalendarMode(settingsForm.calendarMode || 'week');
           setSettingsOpen(false);
           await refreshModels();
           loadTree();
@@ -3293,12 +3322,16 @@ window.__ModuleLoader__.load({
           users: [],
           iterations: [],
           descDraft: '',
+          subtasks: [],
+          subtaskDraft: '',
+          subtaskError: '',
         });
         try {
-          const [detailRes, assignRes, executionRes] = await Promise.all([
+          const [detailRes, assignRes, executionRes, subtaskRes] = await Promise.all([
             api('/zentao/api/task-detail?id=' + taskId),
             api('/zentao/api/task-assign-options?id=' + taskId).catch(() => null),
             api('/zentao/api/task-execution-options?id=' + taskId).catch(() => null),
+            api('/zentao/api/task-subtasks?id=' + taskId).catch(() => null),
           ]);
           if (!detailRes || !detailRes.ok) throw new Error((detailRes && detailRes.error) || '读取任务详情失败');
           const task = detailRes.task || {};
@@ -3313,12 +3346,117 @@ window.__ModuleLoader__.load({
             users,
             iterations,
             descDraft: task.descText || '',
+            subtasks: (subtaskRes && subtaskRes.ok && Array.isArray(subtaskRes.tasks)) ? subtaskRes.tasks : [],
+            subtaskDraft: '',
+            subtaskError: '',
           });
         } catch (error) {
           setDayDetail((prev) =>
             prev ? Object.assign({}, prev, { loading: false, error: error.message }) : prev,
           );
         }
+      };
+
+      const reloadDaySubtasks = async (taskId) => {
+        const res = await api('/zentao/api/task-subtasks?id=' + taskId).catch(() => null);
+        if (res && res.ok) {
+          setDayDetail((prev) => (prev ? Object.assign({}, prev, { subtasks: Array.isArray(res.tasks) ? res.tasks : [] }) : prev));
+        }
+      };
+
+      const addDaySubtask = async () => {
+        if (!dayDetail || !dayDetail.task) return;
+        const name = String(dayDetail.subtaskDraft || '').trim();
+        if (!name) {
+          setDayDetail((prev) => (prev ? Object.assign({}, prev, { subtaskError: '先输入子任务名称' }) : prev));
+          return;
+        }
+        setDayDetail((prev) => (prev ? Object.assign({}, prev, { busy: 'subtask', subtaskError: '' }) : prev));
+        const res = await api('/zentao/api/subtask-create', {
+          method: 'POST',
+          body: JSON.stringify({ taskId: dayDetail.task.id, name }),
+        }).catch((error) => ({ ok: false, error: error.message }));
+        if (!res || !res.ok) {
+          setDayDetail((prev) =>
+            prev ? Object.assign({}, prev, { busy: '', subtaskError: (res && res.error) || '添加子任务失败' }) : prev,
+          );
+          return;
+        }
+        await reloadDaySubtasks(dayDetail.task.id);
+        setDayDetail((prev) => (prev ? Object.assign({}, prev, { busy: '', subtaskDraft: '', subtaskError: '' }) : prev));
+      };
+
+      const startDaySubtaskEdit = (subtask) => {
+        setDayDetail((prev) =>
+          prev
+            ? Object.assign({}, prev, { subtaskEditing: subtask.id, subtaskEditValue: subtask.name || '', subtaskError: '' })
+            : prev,
+        );
+      };
+
+      const cancelDaySubtaskEdit = () => {
+        setDayDetail((prev) => (prev ? Object.assign({}, prev, { subtaskEditing: 0, subtaskEditValue: '' }) : prev));
+      };
+
+      const commitDaySubtask = async (subtask) => {
+        if (!dayDetail || !dayDetail.task) return;
+        if (dayDetail.subtaskEditing !== subtask.id) return;
+        const name = String(dayDetail.subtaskEditValue || '').trim();
+        if (!name || name === subtask.name) {
+          cancelDaySubtaskEdit();
+          return;
+        }
+        setDayDetail((prev) => (prev ? Object.assign({}, prev, { busy: 'subtask', subtaskError: '' }) : prev));
+        const res = await api('/zentao/api/subtask-update', {
+          method: 'POST',
+          body: JSON.stringify({ id: subtask.id, name }),
+        }).catch((error) => ({ ok: false, error: error.message }));
+        if (!res || !res.ok) {
+          setDayDetail((prev) =>
+            prev
+              ? Object.assign({}, prev, { busy: '', subtaskError: (res && res.error) || '修改子任务失败' })
+              : prev,
+          );
+          return;
+        }
+        await reloadDaySubtasks(dayDetail.task.id);
+        setDayDetail((prev) => (prev ? Object.assign({}, prev, { busy: '', subtaskEditing: 0, subtaskEditValue: '' }) : prev));
+      };
+
+      const toggleDaySubtask = async (subtask) => {
+        if (!dayDetail || !dayDetail.task) return;
+        const nextDone = !(subtask.status === 'done' || subtask.status === 'closed');
+        setDayDetail((prev) => (prev ? Object.assign({}, prev, { busy: 'subtask', subtaskError: '' }) : prev));
+        const res = await api('/zentao/api/subtask-done', {
+          method: 'POST',
+          body: JSON.stringify({ id: subtask.id, done: nextDone, estimate: subtask.estimate }),
+        }).catch((error) => ({ ok: false, error: error.message }));
+        if (!res || !res.ok) {
+          setDayDetail((prev) =>
+            prev ? Object.assign({}, prev, { busy: '', subtaskError: (res && res.error) || '更新子任务状态失败' }) : prev,
+          );
+          return;
+        }
+        await reloadDaySubtasks(dayDetail.task.id);
+        setDayDetail((prev) => (prev ? Object.assign({}, prev, { busy: '' }) : prev));
+      };
+
+      const deleteDaySubtask = async (subtask) => {
+        if (!dayDetail || !dayDetail.task) return;
+        if (!window.confirm('删除子任务「' + (subtask.name || '') + '」？')) return;
+        setDayDetail((prev) => (prev ? Object.assign({}, prev, { busy: 'subtask', subtaskError: '' }) : prev));
+        const res = await api('/zentao/api/subtask-delete', {
+          method: 'POST',
+          body: JSON.stringify({ id: subtask.id }),
+        }).catch((error) => ({ ok: false, error: error.message }));
+        if (!res || !res.ok) {
+          setDayDetail((prev) =>
+            prev ? Object.assign({}, prev, { busy: '', subtaskError: (res && res.error) || '删除子任务失败' }) : prev,
+          );
+          return;
+        }
+        await reloadDaySubtasks(dayDetail.task.id);
+        setDayDetail((prev) => (prev ? Object.assign({}, prev, { busy: '' }) : prev));
       };
 
       const refreshDayTaskDetail = async (taskId) => {
@@ -6951,6 +7089,113 @@ window.__ModuleLoader__.load({
             ),
             h(
               'div',
+              { className: 'zt-day-field zt-day-subtask-field' },
+              h(
+                'label',
+                { className: 'zt-day-field-label' },
+                '子任务',
+                h('span', { className: 'zt-day-subtask-count' }, '共 ' + ((dayDetail.subtasks || []).length) + ' 个'),
+              ),
+              (dayDetail.subtasks || []).length
+                ? h(
+                    'ul',
+                    { className: 'zt-day-subtask-list' },
+                    (dayDetail.subtasks || []).map((subtask) =>
+                      h(
+                        'li',
+                        { className: 'zt-day-subtask' + (subtask.status === 'done' || subtask.status === 'closed' ? ' zt-day-subtask-done' : ''), key: subtask.id },
+                        h('input', {
+                          type: 'checkbox',
+                          className: 'zt-day-subtask-check',
+                          title: '勾选表示已完成',
+                          checked: subtask.status === 'done' || subtask.status === 'closed',
+                          disabled: dayDetail.busy === 'subtask',
+                          onChange: () => toggleDaySubtask(subtask),
+                        }),
+                        dayDetail.subtaskEditing === subtask.id
+                          ? h('input', {
+                              className: 'zt-day-input zt-day-subtask-edit',
+                              type: 'text',
+                              autoFocus: true,
+                              value: dayDetail.subtaskEditValue || '',
+                              disabled: dayDetail.busy === 'subtask',
+                              onKeyDown: (event) => {
+                                if (event.key === 'Enter') {
+                                  event.preventDefault();
+                                  commitDaySubtask(subtask);
+                                } else if (event.key === 'Escape') {
+                                  event.preventDefault();
+                                  cancelDaySubtaskEdit();
+                                }
+                              },
+                              onBlur: () => commitDaySubtask(subtask),
+                              onChange: (event) => {
+                                const value = event.target.value;
+                                setDayDetail((prev) => (prev ? Object.assign({}, prev, { subtaskEditValue: value }) : prev));
+                              },
+                            })
+                          : h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'zt-day-subtask-name',
+                                title: '单击修改名称',
+                                onClick: () => startDaySubtaskEdit(subtask),
+                              },
+                              subtask.name || '（未命名）',
+                            ),
+                        h('span', { className: 'zt-tag zt-tag-' + statusTone(subtask.status) }, subtask.statusText || subtask.status || ''),
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'zt-day-subtask-del',
+                            title: '删除子任务',
+                            'aria-label': '删除子任务',
+                            disabled: dayDetail.busy === 'subtask',
+                            onClick: () => deleteDaySubtask(subtask),
+                          },
+                          h(GlyphIcon, { name: 'trash', size: 14 }),
+                        ),
+                      ),
+                    ),
+                  )
+                : h('p', { className: 'zt-day-subtask-empty' }, '还没有子任务，输入名称后回车即可添加。'),
+              h(
+                'div',
+                { className: 'zt-day-subtask-add' },
+                h('input', {
+                  className: 'zt-day-input',
+                  type: 'text',
+                  value: dayDetail.subtaskDraft || '',
+                  placeholder: '输入子任务，回车添加',
+                  disabled: dayDetail.busy === 'subtask',
+                  onKeyDown: (event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      addDaySubtask();
+                    }
+                  },
+                  onChange: (event) => {
+                    const value = event.target.value;
+                    setDayDetail((prev) => (prev ? Object.assign({}, prev, { subtaskDraft: value, subtaskError: '' }) : prev));
+                  },
+                }),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'zt-btn zt-btn-primary zt-btn-sm',
+                    disabled: dayDetail.busy === 'subtask',
+                    onClick: addDaySubtask,
+                  },
+                  dayDetail.busy === 'subtask' ? '处理中…' : '添加',
+                ),
+              ),
+              dayDetail.subtaskError ? h('div', { className: 'zt-day-detail-error' }, dayDetail.subtaskError) : null,
+            ),
+            h(
+              'div',
               { className: 'zt-day-field zt-day-desc-field' },
               h('label', { className: 'zt-day-field-label' }, '任务详情'),
               h('textarea', {
@@ -7956,15 +8201,26 @@ window.__ModuleLoader__.load({
           const yesterday = String(mine.yesterday || '');
           const dueToday = mine.dueToday || 0;
           const overdue = mine.overdue || 0;
-          lines.push([
-            '你自己的任务：昨天完成 ',
-            numSeg(mine.solvedYesterday || 0, { kind: 'tasks-done-by', member: account, from: yesterday, to: yesterday }),
-            ' 个，今天待完成 ',
-            numSeg(dueToday, { kind: 'tasks-open', member: account, status: '__today__' }, dueToday > 0 ? 'warn' : ''),
-            ' 个，延期 ',
-            numSeg(overdue, { kind: 'tasks-open', member: account, status: '__overdue__' }, overdue > 0 ? 'alert' : ''),
-            ' 个。',
-          ]);
+          const pending = mine.pending || 0;
+          const line = [
+            '你自己的待办：共 ',
+            numSeg(pending, { kind: 'tasks-open', member: account, status: '__todo__' }, pending > 0 ? 'warn' : ''),
+            ' 个（未开始 / 进行中）',
+          ];
+          if (dueToday > 0) {
+            line.push('，其中 ');
+            line.push(numSeg(dueToday, { kind: 'tasks-open', member: account, status: '__today__' }, 'warn'));
+            line.push(' 个今天到期');
+          }
+          if (overdue > 0) {
+            line.push('，');
+            line.push(numSeg(overdue, { kind: 'tasks-open', member: account, status: '__overdue__' }, 'alert'));
+            line.push(' 个已过期');
+          }
+          line.push('；昨天完成 ');
+          line.push(numSeg(mine.solvedYesterday || 0, { kind: 'tasks-done-by', member: account, from: yesterday, to: yesterday }));
+          line.push(' 个。');
+          lines.push(line);
         };
 
         const pushDelayLine = () => {
@@ -8016,9 +8272,9 @@ window.__ModuleLoader__.load({
             numSeg(closedBugs, bugsGo),
             ' 个 BUG。',
           ]);
-          const todayLine = ['今天有 '];
+          const todayLine = ['你现在有 '];
           todayLine.push(numSeg(pending, { kind: 'tasks-open', member: account, status: '__todo__' }, pending ? 'alert' : ''));
-          todayLine.push(' 个任务待处理');
+          todayLine.push(' 个待办（未开始 / 进行中）');
           if (dueToday) {
             todayLine.push('，其中 ');
             todayLine.push(numSeg(dueToday, { kind: 'tasks-open', member: account, status: '__today__' }, 'alert'));
@@ -8050,155 +8306,89 @@ window.__ModuleLoader__.load({
         }
 
         let face = 'nod';
+        const pushDivider = () => lines.push({ divider: true });
 
-        if (mode === 'month') {
-          // 每月最后一个工作日：只看本月，不再混入上月数据。
-          const thisMonth = data.thisMonth || {};
+        // ① 月度：本月 / 上月（月末最后一个工作日看本月，月初第一个工作日看上月）
+        const monthPeriod = mode === 'last-month' ? data.lastMonth || {} : data.thisMonth || {};
+        const monthPrefix = mode === 'last-month' ? '上月（' + (monthPeriod.label || '') + '）团队关闭了 ' : '本月团队关闭了 ';
+        lines.push([
+          monthPrefix,
+          numSeg(monthPeriod.storiesClosed, { kind: 'stories-closed', from: monthPeriod.from, to: monthPeriod.to }),
+          ' 个研发需求、',
+          numSeg(monthPeriod.bugsClosed, { kind: 'bugs', from: monthPeriod.from, to: monthPeriod.to }),
+          ' 个 BUG，完成 ',
+          numSeg(monthPeriod.tasksDone, { kind: 'tasks-closed', from: monthPeriod.from, to: monthPeriod.to }),
+          ' 个任务。',
+        ]);
+        pushCreatedLine(monthPeriod, mode === 'last-month' ? '上月' : '本月');
+        chips.push(
+          { label: mode === 'last-month' ? '上月需求' : '本月需求', value: monthPeriod.storiesClosed || 0, go: { kind: 'stories-closed', from: monthPeriod.from, to: monthPeriod.to } },
+          { label: mode === 'last-month' ? '上月 BUG' : '本月 BUG', value: monthPeriod.bugsClosed || 0, go: { kind: 'bugs', from: monthPeriod.from, to: monthPeriod.to } },
+          { label: mode === 'last-month' ? '上月任务' : '本月任务', value: monthPeriod.tasksDone || 0, go: { kind: 'tasks-closed', from: monthPeriod.from, to: monthPeriod.to } },
+        );
+
+        // ② 周：周一补充上周、周日补充本周
+        const weekday = now.getDay();
+        const todayKeyText = String(data.today || '');
+        const isMonthEdge =
+          Boolean(data.firstWorkday && todayKeyText && data.firstWorkday === todayKeyText) ||
+          Boolean(data.lastWorkday && todayKeyText && data.lastWorkday === todayKeyText) ||
+          mode === 'month' ||
+          mode === 'last-month';
+        if (!isMonthEdge && (weekday === 1 || weekday === 0)) {
+          const weekPeriod = weekday === 1 ? week : data.thisWeek || {};
+          const weekPrefix = weekday === 1 ? '上周团队关闭了 ' : '本周团队已经关闭了 ';
+          pushDivider();
           lines.push([
-            '本月团队关闭了 ',
-            numSeg(thisMonth.storiesClosed, { kind: 'stories-closed', from: thisMonth.from, to: thisMonth.to }),
+            weekPrefix,
+            numSeg(weekPeriod.storiesClosed, { kind: 'stories-closed', from: weekPeriod.from, to: weekPeriod.to }),
             ' 个研发需求、',
-            numSeg(thisMonth.bugsClosed, { kind: 'bugs', from: thisMonth.from, to: thisMonth.to }),
+            numSeg(weekPeriod.bugsClosed, { kind: 'bugs', from: weekPeriod.from, to: weekPeriod.to }),
             ' 个 BUG，完成 ',
-            numSeg(thisMonth.tasksDone, { kind: 'tasks-closed', from: thisMonth.from, to: thisMonth.to }),
+            numSeg(weekPeriod.tasksDone, { kind: 'tasks-closed', from: weekPeriod.from, to: weekPeriod.to }),
             ' 个任务。',
           ]);
-          pushCreatedLine(thisMonth, '本月');
-          pushDelayLine();
-          pushMyTasksLine();
-          chips.push(
-            { label: '本月需求', value: thisMonth.storiesClosed || 0, go: { kind: 'stories-closed', from: thisMonth.from, to: thisMonth.to } },
-            { label: '本月 BUG', value: thisMonth.bugsClosed || 0, go: { kind: 'bugs', from: thisMonth.from, to: thisMonth.to } },
-            { label: '本月任务', value: thisMonth.tasksDone || 0, go: { kind: 'tasks-closed', from: thisMonth.from, to: thisMonth.to } },
-            { label: '延期迭代', value: week.iterationsDelayed || 0, alert: (week.iterationsDelayed || 0) > 0, go: { kind: 'iterations', delayed: 'yes' } },
-            { label: '延期任务', value: week.tasksDelayed || 0, alert: (week.tasksDelayed || 0) > 0, go: { kind: 'tasks-open', status: '__overdue__' } },
-          );
-          const delays = (week.iterationsDelayed || 0) + (week.tasksDelayed || 0);
-          face = delays > 0 ? 'sorry' : (thisMonth.tasksDone || 0) > 0 ? 'thumbs' : (thisMonth.storiesClosed || 0) > 0 ? 'happy' : 'nod';
-        } else if (mode === 'last-month') {
-          const lastMonth = data.lastMonth || {};
-          lines.push([
-            '上月（' + (lastMonth.label || '') + '）团队关闭了 ',
-            numSeg(lastMonth.storiesClosed, { kind: 'stories-closed', from: lastMonth.from, to: lastMonth.to }),
-            ' 个研发需求、',
-            numSeg(lastMonth.bugsClosed, { kind: 'bugs', from: lastMonth.from, to: lastMonth.to }),
-            ' 个 BUG，完成 ',
-            numSeg(lastMonth.tasksDone, { kind: 'tasks-closed', from: lastMonth.from, to: lastMonth.to }),
-            ' 个任务。',
-          ]);
-          pushCreatedLine(lastMonth, '上月');
-          pushDelayLine();
-          pushMyTasksLine();
-          chips.push(
-            { label: '上月需求', value: lastMonth.storiesClosed || 0, go: { kind: 'stories-closed', from: lastMonth.from, to: lastMonth.to } },
-            { label: '上月 BUG', value: lastMonth.bugsClosed || 0, go: { kind: 'bugs', from: lastMonth.from, to: lastMonth.to } },
-            { label: '上月任务', value: lastMonth.tasksDone || 0, go: { kind: 'tasks-closed', from: lastMonth.from, to: lastMonth.to } },
-            { label: '延期迭代', value: week.iterationsDelayed || 0, alert: (week.iterationsDelayed || 0) > 0, go: { kind: 'iterations', delayed: 'yes' } },
-            { label: '延期任务', value: week.tasksDelayed || 0, alert: (week.tasksDelayed || 0) > 0, go: { kind: 'tasks-open', status: '__overdue__' } },
-          );
-          const delays = (week.iterationsDelayed || 0) + (week.tasksDelayed || 0);
-          face = delays > 0 ? 'sorry' : (lastMonth.tasksDone || 0) > 0 ? 'thumbs' : (lastMonth.storiesClosed || 0) > 0 ? 'happy' : 'nod';
-        } else if (mode === 'week-last' || mode === 'week-this') {
-          const period = mode === 'week-this' ? data.thisWeek || {} : week;
-          const prefix = mode === 'week-this' ? '本周团队已经关闭了 ' : '上周团队有 ';
-          if (mode === 'week-this') {
-            lines.push([
-              prefix,
-              numSeg(period.storiesClosed, { kind: 'stories-closed', from: period.from, to: period.to }),
-              ' 个研发需求、',
-              numSeg(period.bugsClosed, { kind: 'bugs', from: period.from, to: period.to }),
-              ' 个 BUG，完成 ',
-              numSeg(period.tasksDone, { kind: 'tasks-closed', from: period.from, to: period.to }),
-              ' 个任务。',
-            ]);
-          } else {
-            lines.push([
-              prefix,
-              numSeg(week.iterationsDoing, { kind: 'iterations', status: 'doing' }),
-              ' 个迭代在跑（不含「其他」「运营」），关闭了 ',
-              numSeg(week.storiesClosed, { kind: 'stories-closed', from: week.from, to: week.to }),
-              ' 个研发需求、',
-              numSeg(week.bugsClosed, { kind: 'bugs', from: week.from, to: week.to }),
-              ' 个 BUG，完成 ',
-              numSeg(week.tasksDone, { kind: 'tasks-closed', from: week.from, to: week.to }),
-              ' 个任务。',
-            ]);
-          }
-          pushCreatedLine(period, mode === 'week-this' ? '本周' : '上周');
-          pushDelayLine();
-          pushMyTasksLine();
-          const label = mode === 'week-this' ? '本周' : '关闭';
-          chips.push(
-            { label: '进行中迭代', value: week.iterationsDoing || 0, go: { kind: 'iterations', status: 'doing' } },
-            { label: label + '需求', value: period.storiesClosed || 0, go: { kind: 'stories-closed', from: period.from, to: period.to } },
-            { label: label + ' BUG', value: period.bugsClosed || 0, go: { kind: 'bugs', from: period.from, to: period.to } },
-            { label: (mode === 'week-this' ? '本周任务' : '完成任务'), value: period.tasksDone || 0, go: { kind: 'tasks-closed', from: period.from, to: period.to } },
-            { label: '延期迭代', value: week.iterationsDelayed || 0, alert: (week.iterationsDelayed || 0) > 0, go: { kind: 'iterations', delayed: 'yes' } },
-            { label: '延期任务', value: week.tasksDelayed || 0, alert: (week.tasksDelayed || 0) > 0, go: { kind: 'tasks-open', status: '__overdue__' } },
-          );
-          const delays = (week.iterationsDelayed || 0) + (week.tasksDelayed || 0);
-          face = delays > 0 ? 'sorry' : mode === 'week-last' ? 'celebrate' : (period.tasksDone || 0) > 0 ? 'thumbs' : 'nod';
-        } else {
-          lines.push([
-            '昨天团队关闭了 ',
-            numSeg(day.storiesClosed, { kind: 'stories-closed', from: day.from, to: day.from }),
-            ' 个研发需求、',
-            numSeg(day.bugsClosed, { kind: 'bugs', from: day.from, to: day.from }),
-            ' 个 BUG，完成 ',
-            numSeg(day.tasksDone, { kind: 'tasks-closed', from: day.from, to: day.from }),
-            ' 个任务。',
-          ]);
-          pushCreatedLine(day, '昨天');
-          const meLine = ['你自己昨天解决了 ' + (me.solved || 0) + ' 个任务；目前有 '];
-          meLine.push(
-            numSeg(
-              me.pending || 0,
-              { kind: 'tasks-open', member: me.account || '', status: '__todo__' },
-              me.pending ? 'alert' : '',
-            ),
-          );
-          meLine.push(' 个待办（未开始 / 进行中）');
-          if (me.pendingToday) {
-            meLine.push('，其中 ');
-            meLine.push(
-              numSeg(me.pendingToday, { kind: 'tasks-open', member: me.account || '', status: '__today__' }, 'alert'),
-            );
-            meLine.push(' 个今天到期');
-          }
-          if (me.overdue) {
-            meLine.push('，');
-            meLine.push(
-              numSeg(me.overdue, { kind: 'tasks-open', member: me.account || '', status: '__overdue__' }, 'alert'),
-            );
-            meLine.push(' 个已过期');
-          }
-          meLine.push('。');
-          lines.push(meLine);
-          const members = Array.isArray(day.members) ? day.members.filter((item) => item.count > 0) : [];
-          if (members.length) {
-            const memberLine = ['昨天各成员完成的任务：'];
-            members.forEach((member, index) => {
-              if (index) memberLine.push('、');
-              memberLine.push({
-                text: member.name + ' ' + member.count + ' 个',
-                go: member.account ? { kind: 'tasks-done-by', member: member.account, from: day.from } : undefined,
-              });
-            });
-            memberLine.push('。');
-            lines.push(memberLine);
-          }
-          chips.push(
-            { label: '昨天需求', value: day.storiesClosed || 0, go: { kind: 'stories-closed', from: day.from, to: day.from } },
-            { label: '昨天 BUG', value: day.bugsClosed || 0, go: { kind: 'bugs', from: day.from, to: day.from } },
-            { label: '昨天任务', value: day.tasksDone || 0, go: { kind: 'tasks-closed', from: day.from, to: day.from } },
-            { label: '我的待办', value: me.pending || 0, go: { kind: 'tasks-open', member: me.account || '', status: '__todo__' } },
-            { label: '我的过期', value: me.overdue || 0, alert: (me.overdue || 0) > 0, go: { kind: 'tasks-open', member: me.account || '', status: '__overdue__' } },
-          );
-          if (me.overdue) face = 'sorry';
-          else if ((day.tasksDone || 0) > 0) face = 'thumbs';
-          else if ((day.storiesClosed || 0) + (day.bugsClosed || 0) > 0) face = 'happy';
-          else face = 'nod';
+          pushCreatedLine(weekPeriod, weekday === 1 ? '上周' : '本周');
         }
+
+        // ③ 昨天团队 + 今天还没完成的量 + 延期
+        const teamToday = data.teamToday || {};
+        pushDivider();
+        lines.push([
+          '昨天团队关闭了 ',
+          numSeg(day.storiesClosed, { kind: 'stories-closed', from: day.from, to: day.from }),
+          ' 个研发需求、',
+          numSeg(day.bugsClosed, { kind: 'bugs', from: day.from, to: day.from }),
+          ' 个 BUG，完成 ',
+          numSeg(day.tasksDone, { kind: 'tasks-closed', from: day.from, to: day.from }),
+          ' 个任务。',
+        ]);
+        pushCreatedLine(day, '昨天');
+        lines.push([
+          '今天团队还有 ',
+          numSeg(teamToday.openStories || 0, { kind: 'stories-open' }),
+          ' 个研发需求、',
+          numSeg(teamToday.openBugs || 0, { kind: 'bugs', status: 'active' }),
+          ' 个 BUG、',
+          numSeg(teamToday.openTasks || 0, { kind: 'tasks-open', status: '__todo__' }),
+          ' 个任务没完成。',
+        ]);
+        pushDelayLine();
+        chips.push(
+          { label: '延期迭代', value: week.iterationsDelayed || 0, alert: (week.iterationsDelayed || 0) > 0, go: { kind: 'iterations', delayed: 'yes' } },
+          { label: '延期任务', value: week.tasksDelayed || 0, alert: (week.tasksDelayed || 0) > 0, go: { kind: 'tasks-open', status: '__overdue__' } },
+        );
+
+        // ④ 我自己的今天待办
+        pushDivider();
+        pushMyTasksLine();
+
+        const delays = (week.iterationsDelayed || 0) + (week.tasksDelayed || 0);
+        const mine = data.personal || {};
+        if ((mine.overdue || 0) > 0 || delays > 0) face = 'sorry';
+        else if ((day.tasksDone || 0) > 0) face = 'thumbs';
+        else if ((monthPeriod.tasksDone || 0) > 0) face = 'celebrate';
+        else face = 'nod';
         return { greeting, lines, chips, face, mode };
       };
 
@@ -8407,6 +8597,40 @@ window.__ModuleLoader__.load({
         if (!data && !teamBrief.loading && !teamBrief.error) return null;
         // 高层管理看团队口径，其他成员看个人口径（都在同一个气泡里）。
         const view = data ? buildBriefView(data) : null;
+        const chipIndex = view ? Math.max(0, view.lines.findIndex((line) => line && line.divider)) : 0;
+        const chipPos = view ? (view.lines.some((line) => line && line.divider) ? chipIndex : view.lines.length) : 0;
+        const renderBriefLine = (line, index) =>
+          line && line.divider
+            ? h('div', { className: 'zt-ai-divider', key: 'divider-' + index, 'aria-hidden': true })
+            : h('p', { className: 'zt-ai-bubble-line', key: 'line-' + index }, renderSegments(line, 'line-' + index));
+        const chipsNode =
+          view && view.chips.length
+            ? h(
+                'div',
+                { className: 'zt-ai-bubble-chips', key: 'chips' },
+                view.chips.map((chip) =>
+                  chip.go
+                    ? h(
+                        'button',
+                        {
+                          className: 'zt-ai-chip zt-ai-chip-link',
+                          key: chip.label,
+                          type: 'button',
+                          title: '跳到' + chip.label + '的列表',
+                          onClick: () => jumpFromBrief(chip.go),
+                        },
+                        h('span', { className: 'zt-ai-chip-label' }, chip.label),
+                        h('span', { className: 'zt-ai-chip-value' + (chip.alert ? ' zt-ai-chip-alert' : '') }, String(chip.value)),
+                      )
+                    : h(
+                        'span',
+                        { className: 'zt-ai-chip', key: chip.label },
+                        h('span', { className: 'zt-ai-chip-label' }, chip.label),
+                        h('span', { className: 'zt-ai-chip-value' + (chip.alert ? ' zt-ai-chip-alert' : '') }, String(chip.value)),
+                      ),
+                ),
+              )
+            : null;
         const mood = briefMood !== null && data ? MOOD_LINES[briefMood] || MOOD_LINES[0] : null;
         const pokeAssistant = () => {
           setBriefMood((current) => nextMoodIndex(current));
@@ -8478,41 +8702,11 @@ window.__ModuleLoader__.load({
                             h('span', { className: 'zt-ai-reminder-text' }, renderSegments(reminder, 'reminder')),
                           )
                         : null,
-                      ...view.lines.map((line, index) =>
-                        h(
-                          'p',
-                          { className: 'zt-ai-bubble-line', key: 'line-' + index },
-                          renderSegments(line, 'line-' + index),
-                        ),
-                      ),
+                      ...view.lines.slice(0, chipPos).map((line, index) => renderBriefLine(line, index)),
+                      chipsNode,
+                      ...view.lines.slice(chipPos).map((line, index) => renderBriefLine(line, chipPos + index)),
                     ],
-              view
-                ? h(
-                    'div',
-                    { className: 'zt-ai-bubble-chips' },
-                    view.chips.map((chip) =>
-                      chip.go
-                        ? h(
-                            'button',
-                            {
-                              className: 'zt-ai-chip zt-ai-chip-link',
-                              key: chip.label,
-                              type: 'button',
-                              title: '跳到' + chip.label + '的列表',
-                              onClick: () => jumpFromBrief(chip.go),
-                            },
-                            h('span', { className: 'zt-ai-chip-label' }, chip.label),
-                            h('span', { className: 'zt-ai-chip-value' + (chip.alert ? ' zt-ai-chip-alert' : '') }, String(chip.value)),
-                          )
-                        : h(
-                            'span',
-                            { className: 'zt-ai-chip', key: chip.label },
-                            h('span', { className: 'zt-ai-chip-label' }, chip.label),
-                            h('span', { className: 'zt-ai-chip-value' + (chip.alert ? ' zt-ai-chip-alert' : '') }, String(chip.value)),
-                          ),
-                    ),
-                  )
-                : null,
+              null,
             ),
           ),
           h(
@@ -12295,6 +12489,24 @@ window.__ModuleLoader__.load({
                                     ),
                                   ),
                                   h('span', { className: 'zt-field-hint' }, '下次打开插件时生效；今日待办提醒仍会直接进入任务列表。'),
+                                h(
+                                  'label',
+                                  { key: 'calendar-mode', className: 'zt-field' },
+                                  fieldLabel('日历视图默认显示', false),
+                                  h(
+                                    'select',
+                                    {
+                                      className: 'zt-input',
+                                      value: settingsForm.calendarMode || 'week',
+                                      onChange: (event) =>
+                                        setSettingsForm((prev) => Object.assign({}, prev, { calendarMode: event.target.value })),
+                                    },
+                                    CALENDAR_MODE_OPTIONS.map((option) =>
+                                      h('option', { key: option.value, value: option.value }, option.label),
+                                    ),
+                                  ),
+                                  h('span', { className: 'zt-field-hint' }, '进入日历视图时默认展示的视图。'),
+                                ),
                                 ),
                               ),
                       settingsError ? h('div', { key: 'err', className: 'zt-field-error' }, settingsError) : null,
@@ -14374,6 +14586,25 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-ai-bubbles > .zt-ai-bubble{flex:0 0 auto}
 .zt-ai-greet-row{display:flex;align-items:baseline;gap:12px;min-height:24px;margin:0 0 2px}
 .zt-ai-greet-row .zt-ai-bubble-line{margin:0}
+.zt-ai-divider{border-top:1px dashed var(--td-component-stroke);margin:10px 0 8px}
+.zt-day-subtask-field{gap:6px}
+.zt-day-subtask-count{margin-left:6px;font-weight:400;color:var(--td-text-color-placeholder)}
+.zt-day-subtask-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;max-height:168px;overflow:auto}
+.zt-day-subtask{display:flex;align-items:center;gap:6px;padding:4px 6px;border:1px solid var(--td-component-stroke);border-radius:6px;background:var(--td-bg-color-container-hover)}
+.zt-day-subtask-check{flex:0 0 auto;width:14px;height:14px;margin:0 2px 0 0;accent-color:var(--td-brand-color);cursor:pointer}
+.zt-day-subtask-done .zt-day-subtask-name{color:var(--td-text-color-placeholder);text-decoration:line-through}
+.zt-day-subtask-name{flex:1 1 auto;min-width:0;padding:2px 4px;border:1px solid transparent;border-radius:5px;background:none;font-size:12.5px;color:var(--td-text-color-primary);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:text}
+.zt-day-subtask-name:hover{border-color:var(--td-component-stroke);background:var(--td-bg-color-container)}
+.zt-day-subtask-name:focus-visible{outline:2px solid var(--td-brand-color-focus);outline-offset:1px}
+.zt-day-subtask-edit{flex:1 1 auto;min-width:0;height:24px;font-size:12.5px}
+.zt-day-subtask-del{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:24px;height:24px;padding:0;border:1px solid transparent;border-radius:5px;background:none;color:var(--td-error-color);cursor:pointer}
+.zt-day-subtask-del:hover{background:var(--td-error-color-light);border-color:var(--td-error-color)}
+.zt-day-subtask-empty{margin:0;font-size:12px;color:var(--td-text-color-placeholder)}
+.zt-day-subtask-add{display:flex;align-items:center;gap:6px}
+.zt-day-subtask-add .zt-day-input{flex:1 1 auto;min-width:0}
+.zt-day-subtask-add .zt-btn{padding:0 10px;white-space:nowrap}
+.zt-day-input{height:28px;padding:0 8px;border:1px solid var(--td-component-stroke);border-radius:6px;background:var(--td-bg-color-container);font-size:12px;color:var(--td-text-color-primary)}
+.zt-day-input:focus-visible{outline:2px solid var(--td-brand-color-focus);outline-offset:1px}
 .zt-ai-mood-inline{flex:1 1 0;min-width:0;font-size:12.5px;line-height:1.6;color:var(--td-text-color-secondary);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .zt-ai-mood-inline-on{color:var(--td-text-color-secondary);opacity:.95}
 .zt-ai-bubble{position:relative;flex:1 1 auto;min-width:0;background:var(--td-bg-color-container);border:1px solid var(--td-brand-color);border-radius:14px;padding:16px 18px;box-shadow:0 2px 8px rgba(0,0,0,.06);animation:zt-ai-breathe 4.2s ease-in-out infinite}

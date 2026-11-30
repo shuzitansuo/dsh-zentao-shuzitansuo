@@ -2,14 +2,24 @@
     - id: zentao-workbench
       name: 'dsh-zentao-workbench'
       config:
+        # 换成你自己的禅道地址（不要带结尾斜杠）
         baseUrl: 'http://127.0.0.1:8080'
-        account: 'your-account'
-        password: 'your-password'
+        # 登录禅道的账号
+        account: ''
+        # 登录禅道的密码（仅保存在本机 profile 里，别提交到公开仓库）
+        password: ''
+        # （已弃用，保留兼容）左树开关已改为「显示进行中」：
+        # 默认只显示进行中的项目/迭代，可在面板里关掉看全部
         showClosed: true
+        # native = 用 DeepSeek 原生会话聊天、禅道能力注册为 agent tools（面板只保留树+列表）
+        # custom = 插件自带的三栏聊天面板（默认，功能最完整）
         chatMode: custom
+        # 指派提醒：只读轮询「我的 Bug/需求」页面，发现新指派或我名下条目状态变化时提示
         assignmentWatch: true
         assignmentIntervalMs: 60000
-        updateUrl: 'https://api.github.com/repos/shuzitansuo/dsh-zentao-shuzitansuo/contents/latest.json?ref=main'
+        # 自动更新清单（GitHub raw）
+        updateUrl: 'https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/latest.json'
+        # 右栏直接接入 DeepSeek API（填写 key 后启用；不要提交到公开仓库）
         deepseekApiKey: ''
         deepseekBaseUrl: 'https://api.deepseek.com'
         deepseekModel: 'deepseek-chat'

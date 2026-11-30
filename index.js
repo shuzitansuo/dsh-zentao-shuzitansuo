@@ -1172,6 +1172,77 @@ export function apply(ctx, config = {}) {
       }
     }
 
+    if (method === 'GET' && path === 'task-subtasks') {
+      const id = Number(url.searchParams.get('id') || 0);
+      if (!id) return json(res, 400, { ok: false, error: 'id required' });
+      try {
+        const data = await client.taskSubtasks(id);
+        return json(res, 200, Object.assign({ ok: true }, data));
+      } catch (error) {
+        return json(res, 200, { ok: false, error: error?.message || String(error) });
+      }
+    }
+
+    if (method === 'POST' && path === 'subtask-create') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const taskId = Number(body.taskId || 0);
+      const name = String(body.name || '').trim();
+      if (!taskId || !name) return json(res, 400, { ok: false, error: 'taskId and name required' });
+      try {
+        const data = await client.addSubtask({ taskId, name, estimate: body.estimate });
+        invalidate('team-tasks');
+        invalidate('team-brief');
+        invalidate('dashboard');
+        invalidate('burn:');
+        return json(res, 200, Object.assign({ ok: true }, data));
+      } catch (error) {
+        return json(res, 200, { ok: false, error: error?.message || String(error) });
+      }
+    }
+
+    if (method === 'POST' && path === 'subtask-update') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const id = Number(body.id || 0);
+      const name = String(body.name || '').trim();
+      if (!id || !name) return json(res, 400, { ok: false, error: 'id and name required' });
+      try {
+        const data = await client.updateSubtask({ id, name, status: body.status });
+        invalidate('team-tasks');
+        invalidate('team-brief');
+        return json(res, 200, Object.assign({ ok: true }, data));
+      } catch (error) {
+        return json(res, 200, { ok: false, error: error?.message || String(error) });
+      }
+    }
+
+    if (method === 'POST' && path === 'subtask-done') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const id = Number(body.id || 0);
+      if (!id) return json(res, 400, { ok: false, error: 'id required' });
+      try {
+        const data = await client.setSubtaskDone({ id, done: body.done === true, estimate: body.estimate });
+        invalidate('team-tasks');
+        invalidate('team-brief');
+        return json(res, 200, Object.assign({ ok: true }, data));
+      } catch (error) {
+        return json(res, 200, { ok: false, error: error?.message || String(error) });
+      }
+    }
+
+    if (method === 'POST' && path === 'subtask-delete') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const id = Number(body.id || 0);
+      if (!id) return json(res, 400, { ok: false, error: 'id required' });
+      try {
+        const data = await client.deleteSubtask({ id });
+        invalidate('team-tasks');
+        invalidate('team-brief');
+        return json(res, 200, Object.assign({ ok: true }, data));
+      } catch (error) {
+        return json(res, 200, { ok: false, error: error?.message || String(error) });
+      }
+    }
+
     if (method === 'POST' && path === 'task-schedule') {
       const body = JSON.parse((await readBody(req)) || '{}');
       try {

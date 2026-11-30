@@ -1,6 +1,7 @@
 {
-  "version": "0.2.22",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.22.zip",
-  "notes": "0.2.22：小助理表情扩充到 13 个并固定高度、迭代起止日期可改、列表列宽全部可拖并记住、默认视图增加日历与 BUG 等",
-  "sha256": "aee8f5355f2b1d066133ff85aefec850a2f192a09e0a463fd4477171f4190487"
+  "version": "0.2.23",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.23.zip",
+  "notes": "子任务（复选框完成/改名/删除）、四段式小助理、日历默认视图设置、迭代起止日期可改、列宽可拖",
+  "sha256": "56bd113b9298e231cc0a4f45eba8bcc1f142ccd2de9e871b3c6762dae0e62bb9",
+  "size": 775232
 }
