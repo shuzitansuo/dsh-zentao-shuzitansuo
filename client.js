@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION = 'v0.2.26';
+    const PLUGIN_VERSION = 'v0.2.27';
     const HEADERS = { 'x-zentao-client': '1' };
     const LAYOUT_KEY = 'dsh-zentao-layout-v1';
     const LAYOUT_VERSION = 2;
@@ -1592,7 +1592,8 @@ window.__ModuleLoader__.load({
           ? { member: '', execution: '', status: '__todo__', start: '', end: '', q: '' }
           : { member: '', execution: '', status: '', start: '', end: '', q: '' },
       );
-      const [teamSort, setTeamSort] = useState({ key: 'deadline', dir: 1 });
+      // 默认按「延期 → 未开始 → 进行中 → 已完成 → 已暂停 → 已取消」排，延期内部按天数从长到短
+      const [teamSort, setTeamSort] = useState({ key: 'taskOrder', dir: 1 });
       const [teamPage, setTeamPage] = useState(1);
       const [teamPageSize, setTeamPageSize] = useState(20);
       const [teamExporting, setTeamExporting] = useState(false);
@@ -5521,13 +5522,14 @@ window.__ModuleLoader__.load({
 
       const TAB_LABELS = { story: '研发需求', bug: 'BUG', task: '任务', testtask: '测试单', report: '测试报告' };
       const TEAM_COLUMNS = [
-        { key: 'id', label: 'ID', width: 6, min: 56 },
-        { key: 'title', label: '任务名称', width: 22, min: 170 },
-        { key: 'assignee', label: '指派人', width: 12, min: 100 },
-        { key: 'status', label: '状态', width: 9, min: 74 },
-        { key: 'deadline', label: '截止日期', width: 12, min: 96 },
-        { key: 'resolvedDate', label: '解决日期', width: 11, min: 96 },
-        { key: 'overdue', label: '是否延期', width: 8, min: 70 },
+        { key: 'id', label: 'ID', width: 7.5, min: 66 },
+        { key: 'title', label: '任务名称', width: 15, min: 170 },
+        { key: 'assignee', label: '指派人', width: 9.5, min: 100 },
+        { key: 'status', label: '状态', width: 8, min: 74 },
+        { key: 'deadline', label: '截止日期', width: 11, min: 96 },
+        { key: 'resolvedDate', label: '解决日期', width: 10, min: 96 },
+        { key: 'overdue', label: '是否延期', width: 9.5, min: 70 },
+        { key: 'overdueDays', label: '延期天数', width: 9.5, min: 80 },
         { key: 'execution', label: '所属迭代', width: 20, min: 160 },
       ];
       const CLOSED_COLUMNS = [
@@ -5673,7 +5675,7 @@ window.__ModuleLoader__.load({
           const tag = item.priority
             ? h('span', { className: 'zt-tag zt-tag-' + priorityTone(item.priority) }, 'P' + item.priority)
             : '—';
-          if (item.type === 'task') {
+          if (item.type === 'task' || item.type === 'bug') {
             return h(
               'td',
               { key, className: 'zt-col-priority' },
@@ -6241,6 +6243,23 @@ window.__ModuleLoader__.load({
           setCellEditor(null);
           setActionError(message);
         };
+        if (item.type === 'bug' && field === 'priority') {
+          setCellEditor({
+            item,
+            field,
+            x: rect.left,
+            y: rect.bottom + 6,
+            options: [
+              { value: '1', label: 'P1' },
+              { value: '2', label: 'P2' },
+              { value: '3', label: 'P3' },
+              { value: '4', label: 'P4' },
+            ],
+            loading: false,
+            busy: false,
+          });
+          return;
+        }
         if (item.type === 'task' && field === 'priority') {
           setCellEditor({
             item,
@@ -6430,7 +6449,14 @@ window.__ModuleLoader__.load({
         setCellEditor(Object.assign({}, editor, { busy: true }));
         try {
           let result;
-          if (editor.field === 'priority' && editor.item.type === 'task') {
+          if (editor.field === 'priority' && editor.item.type === 'bug') {
+            result = await api('/zentao/api/bug-priority', {
+              method: 'POST',
+              headers: Object.assign({}, HEADERS, { 'content-type': 'application/json' }),
+              body: JSON.stringify({ id: editor.item.id, priority: Number(option.value) }),
+            });
+            if (!result.ok) throw new Error(result.error || '优先级修改失败');
+          } else if (editor.field === 'priority' && editor.item.type === 'task') {
             result = await api('/zentao/api/task-priority', {
               method: 'POST',
               headers: Object.assign({}, HEADERS, { 'content-type': 'application/json' }),
@@ -6495,6 +6521,17 @@ window.__ModuleLoader__.load({
             if (!result.ok) throw new Error(result.error || '指派失败');
           }
           setCellEditor(null);
+          // 优先级先在本地生效，避免等待整表刷新前看起来「没改成」
+          if (editor.field === 'priority' && editor.item.type === 'bug') {
+            const nextPriority = Number(option.value);
+            setItems((prev) =>
+              Object.assign({}, prev, {
+                bug: (prev.bug || []).map((row) =>
+                  String(row.id) === String(editor.item.id) ? Object.assign({}, row, { priority: nextPriority }) : row,
+                ),
+              }),
+            );
+          }
           if (selection.executionId) await loadItems(selection.executionId, true);
           if (view === 'team') {
             teamFreshAtRef.current = 0;
@@ -7014,30 +7051,51 @@ window.__ModuleLoader__.load({
                         : ' zt-cal-task-drop-after'
                       : '');
                   const link = h(
-                    'a',
+                    'span',
                     {
                       className: 'zt-cal-task-link',
                       style: { '--zt-task-accent': iterAccentOf(task) },
-                      href: baseUrl + task.url,
-                      target: '_blank',
-                      rel: 'noreferrer noopener',
                       title: task.title + (isInactive ? '（' + (task.statusText || '') + '）' : ''),
                       draggable: isWeek,
                       onDragStart: isWeek
                         ? (event) => beginCalendarTaskDrag(event, task, key)
                         : undefined,
                       onDragEnd: isWeek ? endCalendarTaskDrag : undefined,
-                      onClick: (event) => event.stopPropagation(),
+                      onClick: (event) => {
+                        // 日历里的任务只在本插件内打开详情，不再跳浏览器到禅道
+                        event.stopPropagation();
+                        setSelectedDate(key);
+                        loadDayTaskDetail(task.id, task);
+                      },
                       onDoubleClick: (event) => {
                         event.stopPropagation();
                         event.preventDefault();
-                        setSelectedDate(key);
-                        setCalendarMode('day');
                         setActionError('');
                         setDayTitleEdit({ id: task.id, value: task.title || '', saving: false });
                       },
                     },
-                    task.title,
+                    // 行内改名：跟在当前视图里直接编辑标题
+                    dayTitleEdit && String(dayTitleEdit.id) === String(task.id)
+                      ? h('input', {
+                          className: 'zt-cal-task-title-input',
+                          value: dayTitleEdit.value,
+                          autoFocus: true,
+                          onClick: (event) => event.stopPropagation(),
+                          onDoubleClick: (event) => event.stopPropagation(),
+                          onPointerDown: (event) => event.stopPropagation(),
+                          onChange: (event) => setDayTitleEdit((prev) => (prev ? Object.assign({}, prev, { value: event.target.value }) : prev)),
+                          onBlur: () => commitDayTaskTitle(),
+                          onKeyDown: (event) => {
+                            if (event.key === 'Enter') {
+                              event.preventDefault();
+                              event.currentTarget.blur();
+                            } else if (event.key === 'Escape') {
+                              event.preventDefault();
+                              setDayTitleEdit(null);
+                            }
+                          },
+                        })
+                      : task.title,
                   );
                   if (isWeek) {
                     return h(
@@ -7054,11 +7112,9 @@ window.__ModuleLoader__.load({
                         onDragOver: (event) => overCalendarTask(event, task, key),
                         onDrop: (event) => dropCalendarTask(event, task, key),
                         onDoubleClick: (event) => {
-                          // 双击周视图的卡片：跳到当天日视图并直接进入改名
+                          // 双击就在当前视图（周/月）里改名，不切视图
                           event.stopPropagation();
                           event.preventDefault();
-                          setSelectedDate(key);
-                          setCalendarMode('day');
                           setActionError('');
                           setDayTitleEdit({ id: task.id, value: task.title || '', saving: false });
                         },
@@ -7087,16 +7143,18 @@ window.__ModuleLoader__.load({
                     );
                   }
                   return h(
-                    'a',
+                    'div',
                     {
                       key: task.id,
                       className: chipClass,
                       style: { '--zt-task-accent': iterAccentOf(task) },
-                      href: baseUrl + task.url,
-                      target: '_blank',
-                      rel: 'noreferrer noopener',
                       title: task.title + (isInactive ? '（' + (task.statusText || '') + '）' : ''),
                       draggable: !task.done,
+                      onClick: (event) => {
+                        event.stopPropagation();
+                        setSelectedDate(key);
+                        loadDayTaskDetail(task.id, task);
+                      },
                       onContextMenu: (event) => openCalendarTaskMenu(event, task, key),
                       onDragStart: task.done
                         ? undefined
@@ -7106,9 +7164,34 @@ window.__ModuleLoader__.load({
                       onDragEnd: () => {
                         dragTaskRef.current = null;
                       },
-                      onDoubleClick: (event) => event.stopPropagation(),
+                      onDoubleClick: (event) => {
+                        event.stopPropagation();
+                        event.preventDefault();
+                        setActionError('');
+                        setDayTitleEdit({ id: task.id, value: task.title || '', saving: false });
+                      },
                     },
-                    task.title,
+                    dayTitleEdit && String(dayTitleEdit.id) === String(task.id)
+                      ? h('input', {
+                          className: 'zt-cal-task-title-input',
+                          value: dayTitleEdit.value,
+                          autoFocus: true,
+                          onClick: (event) => event.stopPropagation(),
+                          onDoubleClick: (event) => event.stopPropagation(),
+                          onPointerDown: (event) => event.stopPropagation(),
+                          onChange: (event) => setDayTitleEdit((prev) => (prev ? Object.assign({}, prev, { value: event.target.value }) : prev)),
+                          onBlur: () => commitDayTaskTitle(),
+                          onKeyDown: (event) => {
+                            if (event.key === 'Enter') {
+                              event.preventDefault();
+                              event.currentTarget.blur();
+                            } else if (event.key === 'Escape') {
+                              event.preventDefault();
+                              setDayTitleEdit(null);
+                            }
+                          },
+                        })
+                      : task.title,
                   );
                 }),
             ),
@@ -10294,11 +10377,14 @@ window.__ModuleLoader__.load({
           setTeamPage(1);
           loadTeamTasks(false, { tab: 'open', filters: teamFilters, page: 1, sort: next, pageSize: teamPageSize });
         };
-        const teamFractions = () =>
-          TEAM_COLUMNS.map((column) => {
+        const teamFractions = () => {
+          const raw = TEAM_COLUMNS.map((column) => {
             const value = teamColWidths[column.key];
             return typeof value === 'number' && value > 0 && value < 1 ? value : column.width / 100;
           });
+          const total = raw.reduce((sum, item) => sum + item, 0) || 1;
+          return raw.map((item) => item / total);
+        };
         const startTeamColResize = (event, key) => {
           event.preventDefault();
           event.stopPropagation();
@@ -10557,7 +10643,7 @@ window.__ModuleLoader__.load({
                 ? h('div', { className: 'zt-team-empty' }, '没有符合条件的任务')
                 : h(
                     'table',
-                    { className: 'zt-table zt-table-team' },
+                    { className: 'zt-table zt-table-team zt-task-table' },
                     h(
                       'colgroup',
                       null,
@@ -10601,6 +10687,7 @@ window.__ModuleLoader__.load({
                         th('deadline', '截止日期'),
                         th('resolvedDate', '解决日期'),
                         th('overdue', '是否延期'),
+                        th('overdueDays', '延期天数'),
                         th('execution', '所属迭代'),
                       ),
                     ),
@@ -10614,6 +10701,16 @@ window.__ModuleLoader__.load({
                         const hasDeadline = /^\d{4}-\d{2}-\d{2}$/.test(String(item.deadline || ''));
                         const overdue = isOpenTask && hasDeadline && item.deadline < teamToday;
                         const dueToday = isOpenTask && hasDeadline && item.deadline === teamToday;
+                        // 延期天数：按本地日期算「今天 - 截止日期」，只对未开始/进行中的任务显示
+                        const overdueDays = (() => {
+                          if (!overdue) return 0;
+                          const parse = (text) => {
+                            const [y, m, d] = String(text).split('-').map((part) => Number(part));
+                            return new Date(y, (m || 1) - 1, d || 1);
+                          };
+                          const diff = parse(teamToday) - parse(item.deadline);
+                          return Math.max(0, Math.round(diff / 86400000));
+                        })();
                         return h(
                           'tr',
                           { key: item.id },
@@ -10658,6 +10755,11 @@ window.__ModuleLoader__.load({
                             item.status === 'done' && item.resolvedDate ? shortListDate(item.resolvedDate) : '—',
                           ),
                           h('td', null, overdue ? h('span', { className: 'zt-tag zt-tag-error' }, '延期') : '-'),
+                          h(
+                            'td',
+                            { className: 'zt-team-col-overdue-days', title: overdue ? '已延期 ' + overdueDays + ' 天（截止 ' + (item.deadline || '') + '）' : '' },
+                            overdue ? h('span', { className: 'zt-team-overdue-days' }, overdueDays + ' 天') : '-',
+                          ),
                           h(
                             'td',
                             { className: 'zt-team-col-exec zt-cell-editable', title: '点击修改所属迭代', onClick: (event) => openCellEditor(item, 'execution', event) },
@@ -15166,6 +15268,7 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-team-body{flex:1;min-height:0;overflow:auto;border:0;border-radius:0;background:var(--td-bg-color-container)}
 .zt-team-loading,.zt-team-empty{display:flex;align-items:center;justify-content:center;height:100%;min-height:160px;color:var(--td-text-color-placeholder);font-size:13px}
 .zt-table.zt-table-team{table-layout:fixed;min-width:860px}
+.zt-table.zt-table-team.zt-task-table{min-width:0}
 .zt-table.zt-table-team .zt-team-col-resolved{white-space:nowrap}
 .zt-table-team .zt-team-col-title a{color:var(--td-text-color-primary);text-decoration:none}
 .zt-table-team .zt-team-col-title a:hover{color:var(--td-text-color-brand);text-decoration:underline}
@@ -15176,6 +15279,8 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-team-pager .zt-chip-btn:disabled{opacity:.45;cursor:default;color:var(--td-text-color-placeholder);border-color:var(--td-component-stroke)}
 .zt-team-row-overdue .zt-team-date-value{display:inline-block}
 .zt-team-date-overdue{display:inline-block;padding:2px 8px;border-radius:4px;background:#e34d59;color:#fff;font-weight:600;line-height:18px}
+.zt-team-col-overdue-days{white-space:nowrap;font-variant-numeric:tabular-nums}
+.zt-team-overdue-days{color:var(--td-error-color);font-weight:600}
 .zt-team-overdue-text{color:#e34d59;font-weight:600}
 .zt-team-pager{display:flex;align-items:center;justify-content:space-between;gap:12px;flex:0 0 auto;padding:10px 16px 12px;border-top:1px solid var(--td-component-stroke);font-size:12px;color:var(--td-text-color-secondary)}
 .zt-team-pager-right{display:flex;align-items:center;gap:6px;flex:0 0 auto}
@@ -15456,6 +15561,7 @@ body[data-ds-dark-theme] .zt-root .zt-cal-today .zt-cal-day-num{background:var(-
 .zt-cal-tasks-month{gap:4px;margin-top:1px}
 .zt-cal-task{display:block;padding:0;border-radius:6px;color:var(--td-text-color-primary);font-size:12px;line-height:16px;text-decoration:none;cursor:grab;border:0;background:transparent;transition:background-color .15s,border-color .15s;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;user-select:none}
 .zt-cal-task-link{display:block;color:inherit;background:transparent;border:0;padding:0;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.zt-cal-task-title-input{display:block;width:100%;min-width:0;height:16px;padding:0 2px;margin:0;border:1px solid var(--td-brand-color);border-radius:3px;background:var(--td-bg-color-container);font:inherit;font-size:inherit;line-height:14px;color:var(--td-text-color-primary);outline:none}
 .zt-cal-task-week{display:flex;align-items:flex-start;gap:6px;white-space:normal;padding:3px 7px;border-left:3px solid var(--zt-task-accent,var(--td-brand-color));background:color-mix(in srgb,var(--zt-task-accent,var(--td-brand-color)) 12%,transparent);color:var(--td-text-color-primary)}
 .zt-cal-task-month{padding:2px 7px;line-height:14px;font-size:11px;max-height:20px;flex:0 0 auto;border-left:3px solid var(--zt-task-accent,var(--td-brand-color));background:color-mix(in srgb,var(--zt-task-accent,var(--td-brand-color)) 12%,transparent);color:var(--td-text-color-primary)}
 .zt-cal-tasks-month .zt-cal-task-link{border-left-width:2px;padding:1px 6px}

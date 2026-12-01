@@ -174,6 +174,35 @@ export function filterTeamTasks(data, query = {}) {
     if (sortKey === 'deadline') return item.deadline || '';
     if (sortKey === 'resolvedDate') return item.resolvedDate || '';
     if (sortKey === 'overdue') return overdueOf(item) ? 1 : 0;
+    if (sortKey === 'taskOrder') {
+      // 延期(越长越前) → 未开始 → 进行中 → 已完成 → 已暂停 → 已取消 → 其它
+      const rank = (item) => {
+        if (overdueOf(item)) return 0;
+        if (item.status === 'wait') return 1;
+        if (item.status === 'doing') return 2;
+        if (item.status === 'done') return 3;
+        if (item.status === 'pause') return 4;
+        if (item.status === 'cancel') return 5;
+        return 6;
+      };
+      const toDate = (text) => {
+        const [y, m, d] = String(text).split('-').map((part) => Number(part));
+        return new Date(y, (m || 1) - 1, d || 1);
+      };
+      const days = overdueOf(item) ? Math.max(0, Math.round((toDate(today) - toDate(item.deadline)) / 86400000)) : 0;
+      const rankText = String(rank(item)).padStart(1, '0');
+      const dayText = String(998 - Math.min(998, days)).padStart(3, '0');
+      const idText = String(Number(item.id) || 0).padStart(10, '0');
+      return rankText + dayText + idText;
+    }
+    if (sortKey === 'overdueDays') {
+      if (!overdueOf(item)) return -1;
+      const toDate = (text) => {
+        const [y, m, d] = String(text).split('-').map((part) => Number(part));
+        return new Date(y, (m || 1) - 1, d || 1);
+      };
+      return Math.max(0, Math.round((toDate(today) - toDate(item.deadline)) / 86400000));
+    }
     if (sortKey === 'execution') return (item.projectName || '') + ' / ' + (item.executionName || '');
     return item.title || '';
   };
@@ -1615,6 +1644,28 @@ export function apply(ctx, config = {}) {
         return json(res, 200, result);
       } catch (error) {
         return json(res, 200, { ok: false, error: error?.message || String(error) });
+      }
+    }
+
+    if (method === 'POST' && path === 'bug-priority') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const id = Number(body.id);
+      const priority = Number(body.priority);
+      if (!id || ![1, 2, 3, 4].includes(priority)) {
+        res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+        res.end('{"ok":false,"error":"参数不完整"}');
+        return;
+      }
+      try {
+        const result = await client.updateBugPriority(id, priority);
+        invalidate('team-bugs');
+        invalidate('team-brief');
+        invalidate('dashboard');
+        invalidate('burn:');
+        invalidate('items:');
+        return json(res, 200, result);
+      } catch (error) {
+        return json(res, 200, { ok: false, error: (error && error.message) || String(error) });
       }
     }
 

@@ -1,7 +1,7 @@
 {
-  "version": "0.2.26",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.26.zip",
-  "notes": "日历双击卡片改名；需求视图按阶段排序、去延期标签；标题转义字符还原；新建任务弹窗自动匹配迭代防抖",
-  "sha256": "962e07a717d6e25d5bc32410cd2ada8a31d02f158b8a1ec850c295326b024f07",
-  "size": 782392
+  "version": "0.2.27",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.27.zip",
+  "notes": "任务视图延时列表：延期天数、默认按延期→未开始→进行中→已完成→取消排序；补全老迭代统计；BUG 优先级可改；日历卡片在插件内打开",
+  "sha256": "54fe84fc3ea3d8237f40adc32458c409503d38e81b95de1078c65db0117f0f44",
+  "size": 784944
 }
