@@ -1,7 +1,7 @@
 {
-  "version": "0.2.27",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.27.zip",
-  "notes": "任务视图延时列表：延期天数、默认按延期→未开始→进行中→已完成→取消排序；补全老迭代统计；BUG 优先级可改；日历卡片在插件内打开",
-  "sha256": "54fe84fc3ea3d8237f40adc32458c409503d38e81b95de1078c65db0117f0f44",
-  "size": 784944
+  "version": "0.2.28",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.28.zip",
+  "notes": "适配禅道开源版 22.7：读写接口全部改为 REST 优先（旧页面仅兜底），修复 BUG 指派人/状态、任务优先级、需求阶段等无法修改的问题；新增多账户 CalDAV 与本机日历日程同步、团队投入时间、日程概览页等。详见 CHANGELOG。",
+  "sha256": "3d071025faec6b22f07d3516762d3f87d708ea1056228d901379fb37fa2826a8",
+  "size": 839294
 }

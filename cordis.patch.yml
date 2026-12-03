@@ -1,6 +1,6 @@
 - insert:
     - id: zentao-workbench
-      name: 'dsh-zentao-workbench'
+      name: '@local/dsh-zentao'
       config:
         # 换成你自己的禅道地址（不要带结尾斜杠）
         baseUrl: 'http://127.0.0.1:8080'

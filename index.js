@@ -5,6 +5,9 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { ZenTaoClient } from './lib/zentao.js';
 import { createChatEngine } from './lib/chat.js';
@@ -17,6 +20,9 @@ import { checkForUpdate, applyUpdate, applyUpdateBuffer } from './lib/update.js'
 import { createDeepSeekLlm } from './lib/deepseek.js';
 import { loadSettings, saveSettings, loadProjectEmojis, saveProjectEmojis } from './lib/settings.js';
 import { buildTeamTasksXlsx } from './lib/xlsx.js';
+import { buildCalendarFeed } from './lib/calendar.js';
+import { createCalDavClient } from './lib/caldav.js';
+import { listMacCalendars, readMacCalendar } from './lib/localCalendar.js';
 
 export const name = 'dsh-zentao';
 /** Tools service is optional for the custom-chat mode but required for native mode. */
@@ -144,12 +150,32 @@ export function filterTeamTasks(data, query = {}) {
       const entry = ensureCard(item);
       if (overdueOf(item)) entry.overdue += 1;
       if (todayOf(item)) entry.today += 1;
-      if (item.status === 'done' && item.resolvedDate === today) entry.todayDone += 1;
+    }
+    // 「今天解决」与其它指标一样，按指派人归属。
+    for (const item of scoped) {
+      if (item.status === 'done' && item.resolvedDate === today) ensureCard(item).todayDone += 1;
+    }
+  }
+  // 没有任务的成员也要显示卡片（数据来自团队名册）
+  if (!isClosedTab) {
+    for (const person of Array.isArray(data && data.members) ? data.members : []) {
+      const key = String((person && (person.account || person.key)) || '').toLowerCase();
+      if (!key || cardsMap.has(key)) continue;
+      cardsMap.set(key, {
+        key,
+        label: String((person && (person.label || person.realname || person.name)) || person.account || key),
+        todo: 0,
+        overdue: 0,
+        today: 0,
+        todayDone: 0,
+        finished: 0,
+        count: 0,
+      });
     }
   }
   const cardTotal = (entry) => (isClosedTab ? entry.count : entry.todo + entry.overdue + entry.today + entry.todayDone + entry.finished);
   const cards = [...cardsMap.values()]
-    .filter(cardTotal)
+    .filter((entry) => isClosedTab ? cardTotal(entry) : true)
     .sort((a, b) => cardTotal(b) - cardTotal(a) || a.label.localeCompare(b.label, 'zh-Hans-CN'));
 
   let list = base;
@@ -169,15 +195,19 @@ export function filterTeamTasks(data, query = {}) {
     if (sortKey === 'id') return Number(item.id) || 0;
     if (sortKey === 'title') return item.title || '';
     if (sortKey === 'assignee') return item.assignedTo || '';
+    if (sortKey === 'creator') return item.creator || '';
     if (sortKey === 'resolver') return item.resolver || '';
     if (sortKey === 'status') return item.statusText || item.status || '';
     if (sortKey === 'deadline') return item.deadline || '';
     if (sortKey === 'resolvedDate') return item.resolvedDate || '';
     if (sortKey === 'overdue') return overdueOf(item) ? 1 : 0;
     if (sortKey === 'taskOrder') {
-      // 延期(越长越前) → 未开始 → 进行中 → 已完成 → 已暂停 → 已取消 → 其它
-      const rank = (item) => {
-        if (overdueOf(item)) return 0;
+      // 延期（延期越久越前）→ 截止日期是今天的未开始/进行中 → 其它按截止日期从近到远 → 没有截止日期的排最后
+      const toDate = (text) => {
+        const [y, m, d] = String(text).split('-').map((part) => Number(part));
+        return new Date(y, (m || 1) - 1, d || 1);
+      };
+      const statusRank = (item) => {
         if (item.status === 'wait') return 1;
         if (item.status === 'doing') return 2;
         if (item.status === 'done') return 3;
@@ -185,15 +215,20 @@ export function filterTeamTasks(data, query = {}) {
         if (item.status === 'cancel') return 5;
         return 6;
       };
-      const toDate = (text) => {
-        const [y, m, d] = String(text).split('-').map((part) => Number(part));
-        return new Date(y, (m || 1) - 1, d || 1);
-      };
-      const days = overdueOf(item) ? Math.max(0, Math.round((toDate(today) - toDate(item.deadline)) / 86400000)) : 0;
-      const rankText = String(rank(item)).padStart(1, '0');
-      const dayText = String(998 - Math.min(998, days)).padStart(3, '0');
       const idText = String(Number(item.id) || 0).padStart(10, '0');
-      return rankText + dayText + idText;
+      if (overdueOf(item)) {
+        const days = Math.max(0, Math.round((toDate(today) - toDate(item.deadline)) / 86400000));
+        // 同一延期天数内：未开始在前、进行中在后
+        return '0' + String(998 - Math.min(998, days)).padStart(3, '0') + String(statusRank(item)).padStart(1, '0') + idText;
+      }
+      if (isOpenTask(item) && item.deadline === today) {
+        return '1' + String(statusRank(item)).padStart(1, '0') + idText;
+      }
+      if (item.deadline) {
+        // 日期串本身就是 YYYY-MM-DD，直接当字符串比较即可保证「近的在前」
+        return '2' + item.deadline + String(statusRank(item)).padStart(1, '0') + idText;
+      }
+      return '3' + String(statusRank(item)).padStart(1, '0') + idText;
     }
     if (sortKey === 'overdueDays') {
       if (!overdueOf(item)) return -1;
@@ -288,6 +323,422 @@ export function apply(ctx, config = {}) {
       : null;
   let directLlm = buildDirectLlm();
   const deepseekModel = () => settings.deepseekModel || 'deepseek-chat';
+
+  const stateDirPathOf = () => process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
+  const stateDirPath = stateDirPathOf();
+
+  // CalDAV 日程 → 禅道任务。
+  // 事件 UID 与创建出来的任务 id 记在本地，避免每轮同步重复建任务。
+  const caldavStateFile = path.join(stateDirPathOf(), 'caldav-sync.json');
+  const parseCaldavAccounts = (source) => {
+    let list = [];
+    try {
+      const parsed = JSON.parse(String((source && source.caldavAccounts) || '[]'));
+      if (Array.isArray(parsed)) list = parsed;
+    } catch (error) {
+      list = [];
+    }
+    const accounts = list
+      .map((item, index) => ({
+        id: String((item && item.id) || 'acct-' + (index + 1)),
+        name: String((item && item.name) || '').trim() || 'CalDAV 账户 ' + (index + 1),
+        url: String((item && item.url) || '').trim(),
+        user: String((item && item.user) || '').trim(),
+        password: String((item && item.password) || ''),
+      }))
+      .filter((item) => item.url && item.user);
+    if (accounts.length) return accounts;
+    // 兼容旧的单账户字段
+    const legacyUrl = String((source && source.caldavUrl) || '').trim();
+    const legacyUser = String((source && source.caldavUser) || '').trim();
+    if (legacyUrl && legacyUser) {
+      return [{ id: 'default', name: '默认账户', url: legacyUrl, user: legacyUser, password: String((source && source.caldavPassword) || '') }];
+    }
+    return [];
+  };
+  const caldavSettings = () => ({
+    source: String(settings.caldavSource || 'caldav') === 'mac' ? 'mac' : 'caldav',
+    localCalendars: (() => {
+      try {
+        const parsed = JSON.parse(String(settings.localCalendars || '[]'));
+        return Array.isArray(parsed) ? parsed.map(String).filter(Boolean) : [];
+      } catch (error) {
+        return [];
+      }
+    })(),
+    url: String(settings.caldavUrl || '').trim(),
+    user: String(settings.caldavUser || '').trim(),
+    password: String(settings.caldavPassword || ''),
+    accounts: parseCaldavAccounts(settings),
+    auto: String(settings.caldavAuto ?? '1') !== '0',
+    days: Math.min(60, Math.max(1, Number(settings.caldavDays) || 14)),
+    execution: String(settings.caldavExecution || '其他_001').trim() || '其他_001',
+  });
+  const readCaldavState = async () => {
+    try {
+      const raw = JSON.parse(await fs.readFile(caldavStateFile, 'utf8'));
+      if (raw && typeof raw === 'object') return { tasks: raw.tasks || {}, last: raw.last || null };
+    } catch (error) {
+      /* 首次运行 */
+    }
+    return { tasks: {}, last: null };
+  };
+  const writeCaldavState = async (state) => {
+    try {
+      await fs.mkdir(path.dirname(caldavStateFile), { recursive: true });
+      await fs.writeFile(caldavStateFile, JSON.stringify(state, null, 2) + '\n', 'utf8');
+    } catch (error) {
+      /* 落盘失败不影响同步结果 */
+    }
+  };
+  let caldavRunning = null;
+  const syncCaldav = async (options = {}) => {
+    const dry = Boolean(options && options.dry);
+    if (!dry && caldavRunning) return caldavRunning;
+    const job = (async () => {
+      const conf = caldavSettings();
+      const state = await readCaldavState();
+      const today = new Date();
+      let calendar = { name: 'Mac 系统日历' };
+      let events = [];
+      if (conf.source === 'mac') {
+        if (!conf.localCalendars.length) {
+          return { ok: false, error: '还没有选择要同步的日历（设置 → 日程同步 → 读取本机日历后勾选）' };
+        }
+        const read = await readMacCalendar({ days: conf.days, calendars: conf.localCalendars, skip: '' });
+        events = read.events.map((event) => ({
+          uid: event.uid,
+          title: event.title,
+          dateKey: event.date,
+          startTime: event.startTime || '',
+          endTime: event.endTime || '',
+          allDay: Boolean(event.allDay),
+          minutes: Number(event.minutes) || 0,
+          calendar: event.calendar,
+        }));
+        calendar = { name: 'Mac 系统日历（' + events.length + ' 条）' };
+      } else {
+        if (!conf.accounts.length) {
+          return { ok: false, error: '还没有配置 CalDAV 账户（设置 → 日程同步 → CalDAV 订阅）' };
+        }
+        const from = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+        const to = new Date(today.getFullYear(), today.getMonth(), today.getDate() + conf.days);
+        const all = [];
+        const failures = [];
+        for (const account of conf.accounts) {
+          try {
+            const caldav = createCalDavClient({ serverUrl: account.url, username: account.user, password: account.password });
+            const fetched = await caldav.fetchEvents({ from, to });
+            for (const event of fetched.events) {
+              all.push(Object.assign({}, event, { uid: 'acct:' + account.id + ':' + event.uid, account: account.name }));
+            }
+          } catch (error) {
+            failures.push(account.name + '：' + (error && error.message ? error.message : error));
+          }
+        }
+        if (!all.length && failures.length) {
+          return { ok: false, error: '所有 CalDAV 账户都拉取失败：' + failures.join('；') };
+        }
+        calendar = { name: 'CalDAV（' + conf.accounts.length + ' 个账户，' + all.length + ' 条）' };
+        events = all;
+        if (failures.length) calendar.warnings = failures;
+      }
+      const iterations = await client.iterationsForUser().catch(() => []);
+      const fallbackTarget =
+        iterations.find((item) => item.name === conf.execution) ||
+        iterations.find((item) => /其他/.test(String(item.name || ''))) ||
+        iterations.find((item) => item.status === 'doing') ||
+        iterations[0];
+      if (!fallbackTarget) return { ok: false, error: '禅道里没有可用的迭代' };
+      const pickTarget = (text) => {
+        const haystack = String(text || '');
+        if (!haystack) return null;
+        let best = null;
+        for (const item of iterations) {
+          const name = String(item.name || '').trim();
+          const project = String(item.projectName || '').trim();
+          const key = name.length >= 6 ? name : (project && project.length >= 6 ? project : name);
+          if (!key || key.length < 2) continue;
+          if (haystack.indexOf(key) < 0) continue;
+          if (!best || key.length > best.key.length) best = { key, item };
+        }
+        return best ? best.item : null;
+      };
+      const summary = { ok: true, calendar: calendar.name || calendar.href, scanned: events.length, created: 0, updated: 0, skipped: 0, failed: [] };
+      for (const event of events) {
+        if (!event.uid || !event.title) {
+          summary.skipped += 1;
+          continue;
+        }
+        const mapped = state.tasks[event.uid];
+        if (mapped && mapped.dateKey === event.dateKey) {
+          summary.skipped += 1;
+          continue;
+        }
+        if (mapped && mapped.id) {
+          if (dry) {
+            summary.updated += 1;
+            summary.planned = (summary.planned || []).concat([{ action: 'update', title: event.title, date: event.dateKey, id: mapped.id }]);
+            continue;
+          }
+          try {
+            await client.setTaskSchedule(mapped.id, { estStarted: event.dateKey, deadline: event.dateKey });
+            state.tasks[event.uid] = Object.assign({}, mapped, { dateKey: event.dateKey });
+            summary.updated += 1;
+            continue;
+          } catch (error) {
+            delete state.tasks[event.uid];
+          }
+        }
+        const estimate = event.minutes > 0 ? Math.max(0.25, Math.round((event.minutes / 60) * 4) / 4) : 1;
+        const target = pickTarget(event.title) || fallbackTarget;
+        if (dry) {
+          summary.created += 1;
+          summary.planned = (summary.planned || []).concat([{ action: 'create', title: event.title, date: event.dateKey, estimate }]);
+          continue;
+        }
+        try {
+          const created = await client.createTask({
+            title: event.title,
+            description: '来自日程同步' + (event.startTime ? '（' + event.dateKey + ' ' + event.startTime + (event.endTime ? '-' + event.endTime : '') + '）' : '') + '\nUID:' + event.uid,
+            assignedTo: settings.account,
+            priority: 3,
+            deadline: event.dateKey,
+            estStarted: event.dateKey,
+            estimate,
+            executionId: target.id,
+            projectId: target.projectId,
+            storyId: 0,
+          });
+          if (created && created.id) {
+            state.tasks[event.uid] = { id: created.id, dateKey: event.dateKey, title: event.title };
+            summary.created += 1;
+          }
+        } catch (error) {
+          summary.failed.push((event.title || event.uid) + '：' + (error && error.message ? error.message : String(error)));
+        }
+      }
+      summary.lastAt = new Date().toISOString();
+      summary.target = { id: fallbackTarget.id, name: fallbackTarget.name, projectName: fallbackTarget.projectName };
+      if (dry) {
+        summary.dry = true;
+        return summary;
+      }
+      state.last = {
+        at: summary.lastAt,
+        calendar: summary.calendar,
+        created: summary.created,
+        updated: summary.updated,
+        skipped: summary.skipped,
+        failed: summary.failed.length,
+        error: summary.failed.length ? summary.failed[0] : '',
+      };
+      await writeCaldavState(state);
+      if (summary.created || summary.updated) {
+        invalidate('my-tasks');
+        invalidate('dashboard');
+        invalidateTeamTasks();
+      }
+      return summary;
+    })()
+      .catch((error) => ({ ok: false, error: error && error.message ? error.message : String(error) }))
+      .then((result) => {
+        caldavRunning = null;
+        return result;
+      });
+    return caldavRunning;
+  };
+  const testCaldav = async () => {
+    const conf = caldavSettings();
+    if (conf.source === 'mac') {
+      if (!conf.localCalendars.length) return { ok: false, error: '请先点「读取本机日历」，勾选要同步的日历' };
+      try {
+        const data = await readMacCalendar({ days: 7, calendars: conf.localCalendars, skip: '' });
+        const names = [...new Set(data.events.map((item) => item.calendar))].slice(0, 3).join('、');
+        return {
+          ok: true,
+          calendar: 'Mac 系统日历' + (names ? '（' + names + '）' : ''),
+          upcoming: data.count,
+          sample: data.events.slice(0, 5).map((item) => item.date + (item.startTime ? ' ' + item.startTime : '') + ' ' + item.title),
+        };
+      } catch (error) {
+        return { ok: false, error: error && error.message ? error.message : String(error) };
+      }
+    }
+    if (!conf.accounts.length) return { ok: false, error: '请先添加至少一个 CalDAV 账户' };
+    const today = new Date();
+    const range = {
+      from: new Date(today.getFullYear(), today.getMonth(), today.getDate()),
+      to: new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7),
+    };
+    const perAccount = [];
+    let total = 0;
+    const samples = [];
+    for (const account of conf.accounts) {
+      try {
+        const caldav = createCalDavClient({ serverUrl: account.url, username: account.user, password: account.password });
+        const calendar = await caldav.discoverCalendar();
+        const { events } = await caldav.fetchEvents(range);
+        total += events.length;
+        perAccount.push({ id: account.id, name: account.name, ok: true, calendar: calendar.name || calendar.href, upcoming: events.length });
+        for (const item of events.slice(0, 3)) samples.push(account.name + ' · ' + item.dateKey + ' ' + item.title);
+      } catch (error) {
+        perAccount.push({ id: account.id, name: account.name, ok: false, error: error && error.message ? error.message : String(error) });
+      }
+    }
+    const okCount = perAccount.filter((item) => item.ok).length;
+    if (!okCount) {
+      return { ok: false, error: perAccount.map((item) => item.name + '：' + (item.error || '失败')).join('；'), accounts: perAccount };
+    }
+    return { ok: true, calendar: 'CalDAV（' + okCount + ' / ' + conf.accounts.length + ' 个账户可用）', upcoming: total, sample: samples.slice(0, 5), accounts: perAccount };
+  };
+  const testCaldavAccount = async (accountId) => {
+    const conf = caldavSettings();
+    const account = conf.accounts.find((item) => item.id === accountId);
+    if (!account) return { ok: false, error: '找不到这个账户' };
+    try {
+      const caldav = createCalDavClient({ serverUrl: account.url, username: account.user, password: account.password });
+      const calendar = await caldav.discoverCalendar();
+      const today = new Date();
+      const { events } = await caldav.fetchEvents({
+        from: new Date(today.getFullYear(), today.getMonth(), today.getDate()),
+        to: new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7),
+      });
+      return { ok: true, name: account.name, calendar: calendar.name || calendar.href, upcoming: events.length };
+    } catch (error) {
+      return { ok: false, error: error && error.message ? error.message : String(error) };
+    }
+  };
+  if (String(settings.caldavAuto ?? '1') !== '0') {
+    const timer = setInterval(() => {
+      const conf = caldavSettings();
+      if (!conf.auto) return;
+      if (conf.source === 'mac') {
+        if (!conf.localCalendars.length) return;
+      } else if (!conf.accounts.length) {
+        return;
+      }
+      syncCaldav();
+    }, 30 * 60 * 1000);
+    if (typeof timer.unref === 'function') timer.unref();
+    ctx.effect(() => () => clearInterval(timer));
+  }
+
+  // 日历订阅：给系统日历（iCal）用的只读 .ics 地址。
+  // 地址里带 token，日历 App 无法带自定义头，所以用一个本机固定端口的小服务。
+  const calendarTokenFile = path.join(stateDirPath, 'zentao', 'calendar-token.txt');
+  const calendarPort = Number(config.calendarPort) || 8787;
+  const calendarBind = config.calendarBind === 'lan' ? '0.0.0.0' : '127.0.0.1';
+  let calendarToken = '';
+  const writeCalendarToken = async (token) => {
+    calendarToken = token;
+    await fs.mkdir(path.dirname(calendarTokenFile), { recursive: true });
+    await fs.writeFile(calendarTokenFile, token, 'utf8');
+  };
+  const ensureCalendarToken = async () => {
+    if (calendarToken) return calendarToken;
+    try {
+      const saved = String(await fs.readFile(calendarTokenFile, 'utf8')).trim();
+      if (/^[0-9a-f]{16,64}$/i.test(saved)) {
+        calendarToken = saved;
+        return calendarToken;
+      }
+    } catch (error) {
+      /* 文件不存在就生成新的 */
+    }
+    await writeCalendarToken(crypto.randomBytes(16).toString('hex'));
+    return calendarToken;
+  };
+  const lanAddress = () => {
+    const nets = os.networkInterfaces();
+    for (const name of Object.keys(nets)) {
+      for (const net of nets[name] || []) {
+        if (net && net.family === 'IPv4' && !net.internal) return net.address;
+      }
+    }
+    return '';
+  };
+  const readSystemProxy = () =>
+    new Promise((resolve) => {
+      if (process.platform !== 'darwin') return resolve(null);
+      execFile('scutil', ['--proxy'], { timeout: 2000 }, (error, stdout) => {
+        if (error || !stdout) return resolve(null);
+        const httpEnabled = /HTTPEnable\s*:\s*1/.test(stdout);
+        const socksEnabled = /SOCKSEnable\s*:\s*1/.test(stdout);
+        const host = (stdout.match(/HTTPProxy\s*:\s*(\S+)/) || [])[1] || '';
+        const port = (stdout.match(/HTTPPort\s*:\s*(\d+)/) || [])[1] || '';
+        const exceptions = (stdout.match(/ExceptionsList\s*:\s*\{([\s\S]*?)\}/) || [])[1] || '';
+        const bypassesLocal = /localhost|127\.0\.0\.1|\*\.local/i.test(exceptions);
+        return resolve({ enabled: httpEnabled || socksEnabled, host, port, bypassesLocal });
+      });
+    });
+
+  const calendarFeedInfo = async () => {
+    const token = await ensureCalendarToken();
+    const query = '/calendar.ics?token=' + encodeURIComponent(token);
+    const host = calendarBind === '0.0.0.0' ? lanAddress() || '127.0.0.1' : '127.0.0.1';
+    const feedUrl = 'http://' + host + ':' + calendarPort + query;
+    return {
+      ok: true,
+      port: calendarPort,
+      bind: calendarBind,
+      token,
+      localUrl: 'http://127.0.0.1:' + calendarPort + query,
+      lanUrl: lanAddress() ? 'http://' + lanAddress() + ':' + calendarPort + query : '',
+      webcalUrl: 'webcal://' + host + ':' + calendarPort + query,
+      feedUrl,
+      proxy: await readSystemProxy(),
+    };
+  };
+  const calendarFeedTask = async () => {
+    const tasks = await cached('calendar-feed-tasks', 3 * 60 * 1000, () => client.myTasks());
+    return buildCalendarFeed(tasks, { baseUrl: settings.baseUrl, name: '禅道任务' });
+  };
+  let calendarServer = null;
+  const startCalendarServer = async () => {
+    if (calendarServer) return calendarServer;
+    await ensureCalendarToken();
+    const server = createServer(async (req, res) => {
+      try {
+        const requestUrl = new URL(req.url || '/', 'http://127.0.0.1');
+        const pathname = requestUrl.pathname.replace(/\/+$/, '') || '/';
+        const pathToken = pathname.startsWith('/calendar.ics/') ? decodeURIComponent(pathname.slice('/calendar.ics/'.length)) : '';
+        if (pathname !== '/calendar.ics' && !pathToken) {
+          res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+          res.end('not found');
+          return;
+        }
+        const token = pathToken || String(requestUrl.searchParams.get('token') || '');
+        if (!calendarToken || token !== calendarToken) {
+          res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+          res.end('forbidden');
+          return;
+        }
+        const body = await calendarFeedTask();
+        // macOS「日历」订阅对 chunked 响应比较挑剔：明确给出 content-length，并支持 HEAD 探测
+        res.writeHead(200, {
+          'content-type': 'text/calendar; charset=utf-8',
+          'content-length': Buffer.byteLength(body),
+          'cache-control': 'no-store',
+          'content-disposition': 'inline; filename="zentao-tasks.ics"',
+          'access-control-allow-origin': '*',
+        });
+        res.end(req.method === 'HEAD' ? undefined : body);
+      } catch (error) {
+        res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end('calendar error: ' + (error && error.message ? error.message : String(error)));
+      }
+    });
+    server.on('error', () => {
+      /* 端口被占用等情况：不影响插件其它功能，设置页会提示 */
+    });
+    await new Promise((resolve) => {
+      server.listen(calendarPort, calendarBind, () => resolve());
+      server.once('error', () => resolve());
+    });
+    calendarServer = server;
+    return server;
+  };
 
   // Background "assigned to me" watcher. Read-only polling of the three
   // ZenTao "my" pages; disable with `assignmentWatch: false`.
@@ -700,6 +1151,68 @@ export function apply(ctx, config = {}) {
       return json(res, 200, { ok: true, items, type });
     }
 
+    if (method === 'GET' && path === 'calendar-feed') {
+      const info = await calendarFeedInfo();
+      await startCalendarServer();
+      return json(res, 200, info);
+    }
+
+    if (method === 'GET' && path === 'calendar-feed/download') {
+      const feed = await calendarFeedTask();
+      res.writeHead(200, {
+        'content-type': 'text/calendar; charset=utf-8',
+        'content-disposition': 'attachment; filename="zentao-tasks.ics"',
+        'cache-control': 'no-store',
+      });
+      res.end(feed);
+      return;
+    }
+
+    if (method === 'POST' && path === 'calendar-feed/regenerate') {
+      await writeCalendarToken(crypto.randomBytes(16).toString('hex'));
+      const info = await calendarFeedInfo();
+      return json(res, 200, info);
+    }
+
+    if (method === 'GET' && path === 'caldav-status') {
+      const state = await readCaldavState();
+      const conf = caldavSettings();
+      return json(res, 200, {
+        ok: true,
+        source: conf.source,
+        configured: conf.source === 'mac' ? conf.localCalendars.length > 0 : conf.accounts.length > 0,
+        accounts: conf.accounts.map((item) => ({ id: item.id, name: item.name, url: item.url, user: item.user, hasPassword: Boolean(item.password) })),
+        localCalendars: conf.localCalendars,
+        auto: conf.auto,
+        days: conf.days,
+        execution: conf.execution,
+        last: state.last,
+        mapped: Object.keys(state.tasks || {}).length,
+      });
+    }
+
+    if (method === 'POST' && path === 'caldav-sync') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const result = await syncCaldav({ dry: Boolean(body && body.dry) });
+      return json(res, 200, result);
+    }
+
+    if (method === 'GET' && path === 'local-calendars') {
+      try {
+        const calendars = await listMacCalendars();
+        return json(res, 200, { ok: true, calendars });
+      } catch (error) {
+        return json(res, 200, { ok: false, error: error?.message || String(error) });
+      }
+    }
+
+    if (method === 'POST' && path === 'caldav-test') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const accountId = String((body && body.accountId) || '');
+      const result = accountId ? await testCaldavAccount(accountId) : await testCaldav();
+      return json(res, 200, result);
+    }
+
     if (method === 'GET' && path === 'team-bugs') {
       const fresh = url.searchParams.get('fresh') === '1';
       try {
@@ -923,6 +1436,7 @@ export function apply(ctx, config = {}) {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(deadline)) return json(res, 400, { ok: false, error: '截止日期格式应为 YYYY-MM-DD' });
         update.deadline = deadline;
       }
+      if (body.delete === true) update.delete = true;
       if (!Object.keys(update).length) return json(res, 400, { ok: false, error: '没有要修改的字段' });
       const failed = [];
       let updated = 0;
@@ -936,6 +1450,7 @@ export function apply(ctx, config = {}) {
             if (update.statusKey) await client.changeTaskStatus(id, update.statusKey);
             if (update.assignedTo) await client.assignTask(id, update.assignedTo);
             if (update.deadline) await client.setTaskDeadline(id, update.deadline);
+            if (update.delete) await client.deleteTask(id);
             updated += 1;
           } catch (error) {
             failed.push({ id, error: error?.message || String(error) });
@@ -1032,6 +1547,15 @@ export function apply(ctx, config = {}) {
           deepseekModel: settings.deepseekModel,
           hasDeepseekKey: Boolean(settings.deepseekApiKey),
           assignmentWatch: watchEnabled(),
+          caldavSource: String(settings.caldavSource || 'caldav') === 'mac' ? 'mac' : 'caldav',
+          caldavUrl: String(settings.caldavUrl || ''),
+          caldavUser: String(settings.caldavUser || ''),
+          hasCaldavPassword: Boolean(settings.caldavPassword),
+          caldavAuto: String(settings.caldavAuto ?? '1') !== '0',
+          caldavDays: Number(settings.caldavDays) || 14,
+          caldavExecution: String(settings.caldavExecution || '其他_001'),
+          caldavAccounts: JSON.stringify(parseCaldavAccounts(settings).map((item) => ({ id: item.id, name: item.name, url: item.url, user: item.user, hasPassword: Boolean(item.password) }))),
+          localCalendars: String(settings.localCalendars || '[]'),
         },
       });
     }
@@ -1047,6 +1571,48 @@ export function apply(ctx, config = {}) {
         if (body.deepseekBaseUrl) settings.deepseekBaseUrl = String(body.deepseekBaseUrl).replace(/\/+$/, '');
         if (body.deepseekModel) settings.deepseekModel = String(body.deepseekModel);
         if (typeof body.assignmentWatch === 'boolean') settings.assignmentWatch = body.assignmentWatch ? '1' : '0';
+        if (body.caldavSource === 'mac' || body.caldavSource === 'caldav') settings.caldavSource = body.caldavSource;
+        if (typeof body.caldavUrl === 'string') settings.caldavUrl = body.caldavUrl.trim();
+        if (typeof body.caldavUser === 'string') settings.caldavUser = body.caldavUser.trim();
+        if (body.caldavPassword) settings.caldavPassword = String(body.caldavPassword);
+        if (body.clearCaldavPassword === true) settings.caldavPassword = '';
+        if (typeof body.caldavAuto === 'boolean') settings.caldavAuto = body.caldavAuto ? '1' : '0';
+        if (body.caldavDays != null) settings.caldavDays = String(Math.min(60, Math.max(1, Number(body.caldavDays) || 14)));
+        if (typeof body.caldavExecution === 'string') settings.caldavExecution = body.caldavExecution.trim() || '其他_001';
+        if (typeof body.caldavAccounts === 'string') {
+          const existing = parseCaldavAccounts(settings);
+          const byId = new Map(existing.map((item) => [item.id, item]));
+          let incoming = [];
+          try {
+            const parsed = JSON.parse(body.caldavAccounts);
+            incoming = Array.isArray(parsed) ? parsed : [];
+          } catch (error) {
+            incoming = [];
+          }
+          const accounts = incoming
+            .map((item, index) => {
+              const id = String((item && item.id) || 'acct-' + (index + 1));
+              const previous = byId.get(id) || {};
+              const password = item && item.password ? String(item.password) : String(previous.password || '');
+              return {
+                id,
+                name: String((item && item.name) || '').trim() || 'CalDAV 账户 ' + (index + 1),
+                url: String((item && item.url) || '').trim(),
+                user: String((item && item.user) || '').trim(),
+                password,
+              };
+            })
+            .filter((item) => item.url && item.user);
+          settings.caldavAccounts = JSON.stringify(accounts);
+        }
+        if (typeof body.localCalendars === 'string') {
+          try {
+            const list = JSON.parse(body.localCalendars);
+            settings.localCalendars = JSON.stringify(Array.isArray(list) ? list.map(String).filter(Boolean) : []);
+          } catch (error) {
+            settings.localCalendars = '[]';
+          }
+        }
         saveSettings(Object.assign({}, settings));
         client.applyCredentials({
           baseUrl: settings.baseUrl,
@@ -1152,6 +1718,33 @@ export function apply(ctx, config = {}) {
       if (!id) return json(res, 400, { ok: false, error: 'id required' });
       try {
         const data = await client.taskModuleOptions(id);
+        return json(res, 200, Object.assign({ ok: true }, data));
+      } catch (error) {
+        return json(res, 200, { ok: false, error: error?.message || String(error) });
+      }
+    }
+
+    if (method === 'GET' && path === 'execution-picker') {
+      try {
+        const data = await cached('execution-picker', 60 * 1000, async () => {
+          const [executions, projects] = await Promise.all([
+            client.allExecutions(),
+            client.projects().catch(() => []),
+          ]);
+          const projectName = new Map((projects || []).map((item) => [Number(item.id), item.name]));
+          const rows = (executions || [])
+            .filter((item) => item && (item.status === 'doing' || item.status === 'wait'))
+            .map((item) => ({
+              id: Number(item.id),
+              name: item.name || '',
+              status: item.status || '',
+              statusText: item.statusText || ({ doing: '进行中', wait: '未开始', suspended: '已挂起', closed: '已关闭' }[item.status] || item.status || ''),
+              projectId: Number(item.projectId) || 0,
+              projectName: projectName.get(Number(item.projectId)) || '',
+            }))
+            .sort((a, b) => (a.status === b.status ? a.id - b.id : a.status === 'doing' ? -1 : 1));
+          return { executions: rows };
+        });
         return json(res, 200, Object.assign({ ok: true }, data));
       } catch (error) {
         return json(res, 200, { ok: false, error: error?.message || String(error) });
@@ -1364,6 +1957,22 @@ export function apply(ctx, config = {}) {
         const data = await client.deleteSubtask({ id });
         invalidate('team-tasks');
         invalidate('team-brief');
+        return json(res, 200, Object.assign({ ok: true }, data));
+      } catch (error) {
+        return json(res, 200, { ok: false, error: error?.message || String(error) });
+      }
+    }
+
+    if (method === 'POST' && path === 'task-delete') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const id = Number(body.id || 0);
+      if (!id) return json(res, 400, { ok: false, error: 'id required' });
+      try {
+        const data = await client.deleteTask(id);
+        invalidate('team-tasks');
+        invalidate('team-brief');
+        invalidate('dashboard');
+        invalidate('burn:');
         return json(res, 200, Object.assign({ ok: true }, data));
       } catch (error) {
         return json(res, 200, { ok: false, error: error?.message || String(error) });
@@ -1692,6 +2301,7 @@ export function apply(ctx, config = {}) {
       }
     }
 
+
     if (method === 'POST' && path === 'execution-dates') {
       const body = JSON.parse((await readBody(req)) || '{}');
       const id = Number(body.id);
@@ -1798,6 +2408,21 @@ export function apply(ctx, config = {}) {
         },
       });
     });
+  });
+
+  // 日历订阅用的本机固定端口服务（系统日历不能带自定义请求头，只能靠 URL 里的 token）
+  ctx.effect(() => {
+    startCalendarServer();
+    return () => {
+      if (calendarServer) {
+        try {
+          calendarServer.close();
+        } catch (error) {
+          /* ignore */
+        }
+        calendarServer = null;
+      }
+    };
   });
 
   ctx.inject(['webServer'], (scope) => {
