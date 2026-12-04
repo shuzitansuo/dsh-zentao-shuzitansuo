@@ -796,6 +796,12 @@ export function apply(ctx, config = {}) {
     cache.set(key, { at: Date.now(), value });
     return value;
   };
+  // 写操作后把相关缓存标成「过期但可用」：接口先回旧值（毫秒级），后台再刷新。
+  const markStale = (...prefixes) => {
+    for (const [key, entry] of cache.entries()) {
+      if (prefixes.some((prefix) => key.startsWith(prefix))) entry.at = 0;
+    }
+  };
   const invalidate = (prefix) => {
     for (const key of [...cache.keys()]) if (key.startsWith(prefix)) cache.delete(key);
   };
@@ -2033,7 +2039,7 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
       try {
         const result = await client.changeTaskStatus(Number(body.id), String(body.statusKey || ''));
         invalidate('items:');
-        invalidate('dashboard');
+        markStale('my-tasks', 'dashboard', 'team-tasks', 'team-iterations', 'team-brief');
         invalidateTeamTasks();
         return json(res, 200, { ok: true, result });
       } catch (error) {

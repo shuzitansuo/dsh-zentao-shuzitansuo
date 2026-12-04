@@ -2164,6 +2164,7 @@ window.__ModuleLoader__.load({
       });
       // 日历/仪表盘打开时先用上一次的快照秒渲染，网络结果随后覆盖。
       const [myTasks, setMyTasks] = useState(() => {
+
         try {
           const raw = localStorage.getItem('dsh-zentao-my-tasks-v1');
           const parsed = raw ? JSON.parse(raw) : null;
@@ -2173,6 +2174,11 @@ window.__ModuleLoader__.load({
         }
         return { loading: false, error: '', tasks: [] };
       });
+
+      const myTasksRef = useRef(myTasks);
+      useEffect(() => {
+        myTasksRef.current = myTasks;
+      }, [myTasks]);
 
       // Give every task on a day a stable default start time once. Without this,
       // dragging/resizing one block would shift every later auto-arranged block.
@@ -3193,7 +3199,15 @@ window.__ModuleLoader__.load({
           // 时间戳同时绕过浏览器 HTTP 缓存；fresh=1 让宿主跳过 60 秒缓存
           const res = await api('/zentao/api/my-tasks?fresh=' + (fresh ? '1' : '0') + '&t=' + Date.now());
           if (!res || !res.ok) throw new Error((res && res.error) || '读取我的任务失败');
-          const tasks = decodeRowTitles(res.tasks || [], 'title');
+          const tasks = decodeRowTitles(res.tasks || [], 'title').map((task) => {
+            const override = taskOverridesRef.current.get(String(task.id));
+            if (!override) return task;
+            if (override.until < Date.now()) {
+              taskOverridesRef.current.delete(String(task.id));
+              return task;
+            }
+            return Object.assign({}, task, override.patch);
+          });
           setMyTasks({ loading: false, error: '', tasks });
           try {
             localStorage.setItem('dsh-zentao-my-tasks-v1', JSON.stringify({ at: Date.now(), tasks }));
@@ -3647,14 +3661,22 @@ window.__ModuleLoader__.load({
         if (!taskModal && dialog.open) dialog.close();
       }, [taskModal]);
 
+      const taskOverridesRef = useRef(new Map());
       const patchLocalTask = (taskId, patch) => {
-        setMyTasks((prev) =>
-          Object.assign({}, prev, {
-            tasks: (prev.tasks || []).map((item) =>
-              String(item.id) === String(taskId) ? Object.assign({}, item, patch) : item,
-            ),
-          }),
-        );
+        // 记录本地覆盖：服务端缓存可能还是旧值，60 秒内不覆盖回去。
+        taskOverridesRef.current.set(String(taskId), { patch, until: Date.now() + 60 * 1000 });
+        setMyTasks((prev) => {
+          const tasks = (prev.tasks || []).map((item) =>
+            String(item.id) === String(taskId) ? Object.assign({}, item, patch) : item,
+          );
+          // 同步写回本地快照：刷新页面后勾选状态也不会回退。
+          try {
+            localStorage.setItem('dsh-zentao-my-tasks-v1', JSON.stringify({ at: Date.now(), tasks }));
+          } catch (error) {
+            /* 配额满就跳过快照 */
+          }
+          return Object.assign({}, prev, { tasks });
+        });
       };
 
       const completeTask = async (task) => {
@@ -7180,7 +7202,10 @@ window.__ModuleLoader__.load({
           if (view === 'bugs') {
             await loadTeamBugs(true);
           }
-          if (view === 'dashboard' || view === 'calendar') await loadMyTasks(true);
+          // 已有数据就先复用（切视图不重算），只有没数据时才去取；后台由 SWR 补新。
+          if (view === 'dashboard' || view === 'calendar') {
+            if (!myTasksRef.current.tasks.length) await loadMyTasks(false);
+          }
         } catch (error) {
           setCellEditor(null);
           setActionError(error.message);
@@ -7209,7 +7234,10 @@ window.__ModuleLoader__.load({
             teamFreshAtRef.current = 0;
             await loadTeamTasks(true, { tab: 'open', filters: teamFilters, sort: teamSort, page: teamPage, pageSize: teamPageSize });
           }
-          if (view === 'dashboard' || view === 'calendar') await loadMyTasks(true);
+          // 已有数据就先复用（切视图不重算），只有没数据时才去取；后台由 SWR 补新。
+          if (view === 'dashboard' || view === 'calendar') {
+            if (!myTasksRef.current.tasks.length) await loadMyTasks(false);
+          }
         } catch (error) {
           setCellEditor(null);
           setActionError(error.message);
