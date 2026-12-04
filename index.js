@@ -300,6 +300,13 @@ export function apply(ctx, config = {}) {
     deepseekBaseUrl: config.deepseekBaseUrl || 'https://api.deepseek.com',
     deepseekModel: config.deepseekModel || 'deepseek-chat',
   };
+  const logger = (() => {
+    try {
+      return typeof ctx.logger === 'function' ? ctx.logger('zentao') : null;
+    } catch (error) {
+      return null;
+    }
+  })();
   const settings = loadSettings(defaults);
   const client = new ZenTaoClient({
     baseUrl: settings.baseUrl,
