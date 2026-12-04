@@ -782,6 +782,54 @@ export function apply(ctx, config = {}) {
   const invalidate = (prefix) => {
     for (const key of [...cache.keys()]) if (key.startsWith(prefix)) cache.delete(key);
   };
+  // 重启后不要从零重算：把重接口的缓存落盘，启动时先加载（随后后台刷新）。
+  const CACHE_SNAPSHOT_FILE = path.join(stateDirPath, 'cache-snapshot.json');
+  const SNAPSHOT_KEYS = new Set([
+    'dashboard',
+    'my-tasks',
+    'team-tasks',
+    'team-stories',
+    'team-bugs',
+    'team-iterations',
+    'team-iterations-quick',
+    'iterations',
+  ]);
+  const isSnapshotKey = (key) => SNAPSHOT_KEYS.has(String(key)) || String(key).startsWith('team-brief:');
+  const loadCacheSnapshot = () => {
+    try {
+      const raw = JSON.parse(fsSync.readFileSync(CACHE_SNAPSHOT_FILE, 'utf8'));
+      let loaded = 0;
+      for (const [key, entry] of Object.entries(raw || {})) {
+        if (!isSnapshotKey(key)) continue;
+        if (!entry || typeof entry !== 'object') continue;
+        cache.set(key, { at: Number(entry.at) || 0, value: entry.value });
+        loaded += 1;
+      }
+      return loaded;
+    } catch (error) {
+      return 0;
+    }
+  };
+  const saveCacheSnapshot = () => {
+    try {
+      const out = {};
+      for (const [key, entry] of cache.entries()) {
+        if (!isSnapshotKey(key)) continue;
+        out[key] = { at: entry.at, value: entry.value };
+      }
+      fsSync.writeFileSync(CACHE_SNAPSHOT_FILE, JSON.stringify(out));
+    } catch (error) {
+      /* 落盘失败不影响使用 */
+    }
+  };
+  const snapshotLoaded = loadCacheSnapshot();
+  if (snapshotLoaded) logger?.info?.('zentao: 已从磁盘恢复 ' + snapshotLoaded + ' 份缓存快照');
+  const snapshotTimer = setInterval(saveCacheSnapshot, 30 * 1000);
+  ctx.effect(() => () => {
+    clearInterval(snapshotTimer);
+    saveCacheSnapshot();
+  });
+
   const invalidateTeamTasks = () => {
     invalidate('team-tasks');
     for (const key of [...client.taskCache.keys()]) if (String(key).startsWith('team-exec:')) client.taskCache.delete(key);
@@ -922,6 +970,40 @@ export function apply(ctx, config = {}) {
       .catch(() => {})
       .then(warmIterations);
   }, 1500).unref?.();
+
+  // 后台保活：每隔几分钟把重接口的缓存刷一遍，用户点开任何视图都直接命中缓存，
+  // 而不是等一次 10 秒以上的现场聚合。
+  const WARM_INTERVAL_MS = 3 * 60 * 1000;
+  let warmRunning = false;
+  const warmCycle = async () => {
+    if (warmRunning) return;
+    warmRunning = true;
+    const setCache = (key, value) => cache.set(key, { at: Date.now(), value });
+    const steps = [
+      () => client.myTasks().then((value) => setCache('my-tasks', value)),
+      () => refreshTeamTasks(),
+      () => refreshTeamStories(),
+      () => refreshTeamIterations(),
+      () => refreshTeamBrief(),
+      () => cached('team-bugs', 0, () => client.teamBugs()).then((value) => setCache('team-bugs', value)),
+      () => client.dashboard().then((value) => setCache('dashboard', value)),
+    ];
+    for (const step of steps) {
+      try {
+        await step();
+      } catch (error) {
+        /* 单步失败不影响其它缓存 */
+      }
+    }
+    warmRunning = false;
+    saveCacheSnapshot();
+  };
+  const warmTimer = setInterval(warmCycle, WARM_INTERVAL_MS);
+  warmTimer.unref?.();
+  ctx.effect(() => () => clearInterval(warmTimer));
+  setTimeout(() => {
+    warmCycle().catch(() => {});
+  }, 20 * 1000).unref?.();
 
 
   // 会话里「同一条内容不要建两次」：把已创建条目的指纹落在本地状态文件里。
