@@ -2144,7 +2144,17 @@ window.__ModuleLoader__.load({
         const now = new Date();
         return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
       });
-      const [myTasks, setMyTasks] = useState({ loading: false, error: '', tasks: [] });
+      // 日历/仪表盘打开时先用上一次的快照秒渲染，网络结果随后覆盖。
+      const [myTasks, setMyTasks] = useState(() => {
+        try {
+          const raw = localStorage.getItem('dsh-zentao-my-tasks-v1');
+          const parsed = raw ? JSON.parse(raw) : null;
+          if (parsed && Array.isArray(parsed.tasks)) return { loading: false, error: '', tasks: parsed.tasks };
+        } catch (error) {
+          /* 快照损坏就忽略 */
+        }
+        return { loading: false, error: '', tasks: [] };
+      });
 
       // Give every task on a day a stable default start time once. Without this,
       // dragging/resizing one block would shift every later auto-arranged block.
@@ -3165,7 +3175,13 @@ window.__ModuleLoader__.load({
           // 时间戳同时绕过浏览器 HTTP 缓存；fresh=1 让宿主跳过 60 秒缓存
           const res = await api('/zentao/api/my-tasks?fresh=' + (fresh ? '1' : '0') + '&t=' + Date.now());
           if (!res || !res.ok) throw new Error((res && res.error) || '读取我的任务失败');
-          setMyTasks({ loading: false, error: '', tasks: decodeRowTitles(res.tasks || [], 'title') });
+          const tasks = decodeRowTitles(res.tasks || [], 'title');
+          setMyTasks({ loading: false, error: '', tasks });
+          try {
+            localStorage.setItem('dsh-zentao-my-tasks-v1', JSON.stringify({ at: Date.now(), tasks }));
+          } catch (error) {
+            /* 配额满就跳过快照 */
+          }
         } catch (error) {
           setMyTasks((prev) => Object.assign({}, prev, { loading: false, error: error.message }));
         }
@@ -5344,7 +5360,8 @@ window.__ModuleLoader__.load({
           loadDashboard(true);
           loadMyTasks(true);
         }
-        if (next === 'calendar') loadMyTasks(true);
+        // 进日历先用缓存秒开（宿主会在后台补新数据），手动刷新按钮才强制。
+        if (next === 'calendar') loadMyTasks(false);
 
         if (next === 'iterations') loadTeamIterationsFast();
         // 需求列表走服务端缓存（stale-while-revalidate），进视图先秒开，需要新数据用刷新按钮

@@ -45,6 +45,8 @@ const ASSET_TYPES = {
 };
 // Dashboard statistics fan out across projects/iterations; keep them warm.
 const DASHBOARD_TTL = 5 * 60 * 1000;
+const MY_TASKS_TTL = 60 * 1000;
+let myTasksRefreshing = null;
 // 团队概况要跑 stories/tasks/bugs 三份聚合，比迭代统计更重，同样先回旧值再刷新。
 const BRIEF_STALE_MS = 30 * 60 * 1000;
 const BRIEF_FRESH_MS = 5 * 60 * 1000;
@@ -901,6 +903,15 @@ export function apply(ctx, config = {}) {
       if (!cache.has('team-stories')) refreshTeamStories();
       if (!cache.has('team-tasks')) refreshTeamTasks();
     };
+    // 日历/仪表盘都要 my-tasks：启动时就后台拉一份，进日历不再等。
+    const warmMyTasks = () => {
+      if (cache.has('my-tasks')) return;
+      client
+        .myTasks()
+        .then((value) => cache.set('my-tasks', { at: Date.now(), value }))
+        .catch(() => {});
+    };
+    warmMyTasks();
     if (cache.has('dashboard')) {
       warmIterations();
       return;
@@ -1519,10 +1530,32 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
     if (method === 'GET' && path === 'my-tasks') {
       try {
         const fresh = url.searchParams.get('fresh') === '1';
-        const tasks = fresh
-          ? await client.myTasks(true)
-          : await cached('my-tasks', 60000, () => client.myTasks());
-        if (fresh) cache.set('my-tasks', { at: Date.now(), value: tasks });
+        // 日历/仪表盘都靠这份数据；强制刷新串行化，避免连点刷新把禅道压垮。
+        const refreshMyTasks = () => {
+          if (!myTasksRefreshing) {
+            myTasksRefreshing = client
+              .myTasks(true)
+              .then((value) => {
+                cache.set('my-tasks', { at: Date.now(), value });
+                return value;
+              })
+              .finally(() => {
+                myTasksRefreshing = null;
+              });
+          }
+          return myTasksRefreshing;
+        };
+        if (fresh) {
+          const tasks = await refreshMyTasks();
+          return json(res, 200, { ok: true, tasks });
+        }
+        const hit = cache.get('my-tasks');
+        if (hit) {
+          // 过期就后台刷新，先把旧数据秒回，日历不再等统计。
+          if (Date.now() - hit.at > MY_TASKS_TTL) refreshMyTasks().catch(() => {});
+          return json(res, 200, { ok: true, tasks: hit.value, cached: true });
+        }
+        const tasks = await refreshMyTasks();
         return json(res, 200, { ok: true, tasks });
       } catch (error) {
         return json(res, 200, { ok: false, error: error?.message || String(error) });
