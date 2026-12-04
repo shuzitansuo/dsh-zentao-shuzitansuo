@@ -7323,13 +7323,18 @@ window.__ModuleLoader__.load({
         const today = naturalTodayKey();
         let created = 0;
         let lastError = '';
+        const createdRows = [];
         const failed = [];
         try {
-          const iterationRes = await api('/zentao/api/iterations');
-          if (!iterationRes || !iterationRes.ok) {
-            throw new Error((iterationRes && iterationRes.error) || '读取迭代失败');
+          // 进日历页时已经预取过迭代列表，这里直接复用，否则每添加一次都要等一次网络。
+          let iterations = quickIterations;
+          if (!iterations.length) {
+            const iterationRes = await api('/zentao/api/iterations');
+            if (!iterationRes || !iterationRes.ok) {
+              throw new Error((iterationRes && iterationRes.error) || '读取迭代失败');
+            }
+            iterations = iterationRes.iterations || [];
           }
-          const iterations = iterationRes.iterations || [];
           setQuickIterations(iterations);
           // 每行按标题自动匹配最可能的迭代；匹配不到再落到「其他_001」
           const fallback = iterations.find((item) => String(item.name || '').trim() === '其他_001');
@@ -7385,6 +7390,26 @@ window.__ModuleLoader__.load({
                 setCalendarDayDurations((prev) => Object.assign({}, prev, { [String(item.id)]: span }));
               }
               created += 1;
+              createdRows.push({
+                id: item.id,
+                title,
+                status: 'wait',
+                statusText: '未开始',
+                deadline,
+                estStarted: deadline,
+                estimate:
+                  parsed.startTime != null && parsed.endTime != null
+                    ? Math.max(0.25, Math.round(((parsed.endTime - parsed.startTime) / 60) * 4) / 4)
+                    : parsed.startTime != null
+                      ? 0.5
+                      : 0,
+                assignedTo: me.realname || me.account,
+                assignedToAccount: me.account,
+                executionId: target.id,
+                executionName: target.name,
+                projectId: target.projectId,
+                projectName: target.projectName || '',
+              });
             } catch (error) {
               failed.push(raw);
               const raw = error && error.message ? error.message : String(error);
@@ -7394,8 +7419,17 @@ window.__ModuleLoader__.load({
             }
           }
           if (created) {
-            await loadMyTasks(true);
-            loadDashboard(true);
+            // 先把新任务插到本地列表里（日历立刻能看到），再让宿主在后台刷新；
+            // 不再 await 全量刷新，否则添加待办要等几十秒。
+            if (createdRows.length) {
+              setMyTasks((prev) => {
+                const existing = new Set((prev.tasks || []).map((row) => String(row.id)));
+                const add = createdRows.filter((row) => !existing.has(String(row.id)));
+                return Object.assign({}, prev, { tasks: add.concat(prev.tasks || []) });
+              });
+            }
+            loadMyTasks(false);
+            loadDashboard(false);
           }
           if (failed.length) {
             setQuickAddText(failed.join('\n'));
