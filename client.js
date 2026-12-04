@@ -6225,9 +6225,11 @@ window.__ModuleLoader__.load({
         ? ACTIVE_COLUMNS
         : tab === 'story'
           ? (() => {
-              const index = orderedColumns.findIndex((column) => column.key === 'status');
-              if (index < 0) return orderedColumns.concat([storyStateColumn]);
-              return orderedColumns.slice(0, index).concat([storyStateColumn], orderedColumns.slice(index));
+              // 22.x 拿不到模块名（详情页全部 302），研发需求表不再显示「模块」列。
+              const storyColumns = orderedColumns.filter((column) => column.key !== 'module');
+              const index = storyColumns.findIndex((column) => column.key === 'status');
+              if (index < 0) return storyColumns.concat([storyStateColumn]);
+              return storyColumns.slice(0, index).concat([storyStateColumn], storyColumns.slice(index));
             })()
           : tab === 'bug'
             ? (() => {
