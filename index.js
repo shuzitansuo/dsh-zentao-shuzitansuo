@@ -1326,7 +1326,20 @@ export function apply(ctx, config = {}) {
 
     if (method === 'GET' && path === 'team-iterations') {
       const fresh = url.searchParams.get('fresh') === '1';
+      // quick=1：只回迭代名称/状态/日期（3 个请求），计数用缓存或留空，
+      // 前端先渲染骨架再拉完整数据。禅道单请求约 0.8–1s，4×N 的计数是首屏慢的主因。
+      const quick = url.searchParams.get('quick') === '1';
       try {
+        if (quick && !fresh) {
+          const quickKey = 'team-iterations-quick';
+          const hitQuick = cache.get(quickKey);
+          if (hitQuick && Date.now() - hitQuick.at < 60 * 1000) {
+            return json(res, 200, Object.assign({ ok: true, cached: true, quick: true }, hitQuick.value));
+          }
+          const data = await client.teamIterations({ counts: false });
+          cache.set(quickKey, { at: Date.now(), value: data });
+          return json(res, 200, Object.assign({ ok: true, quick: true }, data));
+        }
         if (fresh) {
           // 强制刷新前先等在途的预热/后台刷新收尾，避免两轮聚合并发压禅道。
           if (iterationsRefreshing) await iterationsRefreshing;
@@ -1468,7 +1481,9 @@ export function apply(ctx, config = {}) {
     if (method === 'GET' && path === 'my-tasks') {
       try {
         const fresh = url.searchParams.get('fresh') === '1';
-        const tasks = fresh ? await client.myTasks() : await cached('my-tasks', 60000, () => client.myTasks());
+        const tasks = fresh
+          ? await client.myTasks(true)
+          : await cached('my-tasks', 60000, () => client.myTasks());
         if (fresh) cache.set('my-tasks', { at: Date.now(), value: tasks });
         return json(res, 200, { ok: true, tasks });
       } catch (error) {

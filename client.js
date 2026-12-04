@@ -1759,6 +1759,7 @@ window.__ModuleLoader__.load({
       const taskTitleMatchTimerRef = useRef(null);
       const taskMatchedExecRef = useRef('');
       const iterBusyRef = useRef(false);
+      const iterFastAtRef = useRef(0);
       const iterSeqRef = useRef(0);
       const teamFreshAtRef = useRef(0);
       const [teamColWidths, setTeamColWidths] = useState(() => {
@@ -5064,15 +5065,17 @@ window.__ModuleLoader__.load({
         }
       };
 
-      const loadTeamIterations = async (fresh = false) => {
+      const loadTeamIterations = async (fresh = false, options = {}) => {
         if (iterBusyRef.current) return;
+        const quick = options.quick === true;
         const seq = ++iterSeqRef.current;
         iterBusyRef.current = true;
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 30000);
-        setTeamIterations((prev) => Object.assign({}, prev, { loading: true, error: '' }));
+        const timer = setTimeout(() => controller.abort(), quick ? 15000 : 30000);
+        // 快速模式不显示 loading 遮罩：数据来自 3 个请求，几百毫秒就回
+        if (!quick) setTeamIterations((prev) => Object.assign({}, prev, { loading: true, error: '' }));
         try {
-          const suffix = fresh ? '?fresh=1' : '?t=' + Date.now();
+          const suffix = quick ? '?quick=1' : fresh ? '?fresh=1' : '?t=' + Date.now();
           const res = await api('/zentao/api/team-iterations' + suffix, { signal: controller.signal });
           if (seq !== iterSeqRef.current) return;
           if (!res || !res.ok) throw new Error((res && res.error) || '读取迭代失败');
@@ -5088,6 +5091,19 @@ window.__ModuleLoader__.load({
           clearTimeout(timer);
           if (seq === iterSeqRef.current) iterBusyRef.current = false;
         }
+      };
+
+      // 两段式加载：quick=1 只拉迭代基本信息（约 0.3–1s），渲染后再补计数，
+      // 避免 4×N 个计数请求把首屏拖到 20s+。
+      const loadTeamIterationsFast = async () => {
+        // 视图 effect 与 switchView 可能同时触发，1 秒内只跑一次
+        const now = Date.now();
+        if (now - (iterFastAtRef.current || 0) < 1000) return;
+        iterFastAtRef.current = now;
+        await loadTeamIterations(false, { quick: true });
+        setTimeout(() => {
+          loadTeamIterations(false).catch(() => null);
+        }, 400);
       };
 
       const toggleTeamSelect = (id, checked) =>
@@ -5270,7 +5286,7 @@ window.__ModuleLoader__.load({
         if (view === 'team' && !teamTasks.loaded && !teamTasks.loading) loadTeamTasks(false);
         if (view === 'stories' && !teamStories.loaded && !teamStories.loading && !teamStories.error) loadTeamStories(false);
         if (view === 'bugs' && !teamBugs.loaded && !teamBugs.loading && !teamBugs.error) loadTeamBugs(true);
-        if (view === 'iterations' && !teamIterations.loaded && !teamIterations.loading && !teamIterations.error) loadTeamIterations(false);
+        if (view === 'iterations' && !teamIterations.loaded && !teamIterations.loading && !teamIterations.error) loadTeamIterationsFast();
       }, [view, teamTasks.loaded, teamTasks.loading, loadTeamTasks, teamStories.loaded, teamStories.loading, teamStories.error, loadTeamStories, teamIterations.loaded, teamIterations.loading, teamIterations.error, loadTeamIterations]);
 
       useEffect(() => {
@@ -5305,7 +5321,7 @@ window.__ModuleLoader__.load({
         }
         if (next === 'calendar') loadMyTasks(true);
 
-        if (next === 'iterations') loadTeamIterations(false);
+        if (next === 'iterations') loadTeamIterationsFast();
         // 需求列表走服务端缓存（stale-while-revalidate），进视图先秒开，需要新数据用刷新按钮
         if (next === 'stories' && !teamStories.loaded) loadTeamStories(false);
         if (next === 'bugs') loadTeamBugs(true);
@@ -13235,6 +13251,8 @@ window.__ModuleLoader__.load({
 
       // 迭代列表里的计数：有数才能点，点击在浏览器里打开禅道该迭代对应的列表页。
       const iterCountCell = (item, count, label, page) => {
+        // null = 计数还没算出来（快速模式），显示「—」而不是误导性的 0
+        if (count === null || count === undefined) return h('td', { className: 'zt-iter-col-count zt-muted' }, '—');
         const value = Number(count) || 0;
         if (!value) return h('td', { className: 'zt-iter-col-count' }, '0');
         return h(
