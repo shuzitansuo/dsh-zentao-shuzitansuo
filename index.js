@@ -772,6 +772,23 @@ export function apply(ctx, config = {}) {
 
   const cache = new Map();
   let dashboardRefreshing = false;
+  // 空结果不覆盖已有数据：禅道偶发 503 时会把聚合刷成空，界面跟着变空。
+  const hasRows = (value) => {
+    if (!value) return false;
+    if (Array.isArray(value)) return value.length > 0;
+    if (Array.isArray(value.iterations)) return value.iterations.length > 0;
+    if (Array.isArray(value.tasks)) return value.tasks.length > 0;
+    if (Array.isArray(value.stories)) return value.stories.length > 0;
+    if (Array.isArray(value.bugs)) return value.bugs.length > 0;
+    if (value.lists) return Object.values(value.lists).some((list) => Array.isArray(list) && list.length > 0);
+    return true;
+  };
+  const setSafeCache = (key, value) => {
+    const prev = cache.get(key);
+    if (!hasRows(value) && prev && hasRows(prev.value)) return prev.value;
+    cache.set(key, { at: Date.now(), value });
+    return value;
+  };
   const cached = async (key, ttl, load) => {
     const hit = cache.get(key);
     if (hit && Date.now() - hit.at < ttl) return hit.value;
@@ -845,10 +862,7 @@ export function apply(ctx, config = {}) {
     if (iterationsRefreshing) return iterationsRefreshing;
     iterationsRefreshing = Promise.resolve()
       .then(() => client.teamIterations())
-      .then((data) => {
-        cache.set('team-iterations', { at: Date.now(), value: data });
-        return data;
-      })
+      .then((data) => setSafeCache('team-iterations', data))
       .catch(() => null)
       .then((value) => {
         iterationsRefreshing = null;
@@ -978,7 +992,7 @@ export function apply(ctx, config = {}) {
   const warmCycle = async () => {
     if (warmRunning) return;
     warmRunning = true;
-    const setCache = (key, value) => cache.set(key, { at: Date.now(), value });
+    const setCache = (key, value) => setSafeCache(key, value);
     const steps = [
       () => client.myTasks().then((value) => setCache('my-tasks', value)),
       () => refreshTeamTasks(),
@@ -1333,7 +1347,8 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
         const calendars = await listMacCalendars();
         return json(res, 200, { ok: true, calendars });
       } catch (error) {
-        return json(res, 200, { ok: false, error: error?.message || String(error) });
+        const reason = await client.upstreamReason().catch(() => '');
+        return json(res, 200, { ok: false, error: reason || error?.message || String(error) });
       }
     }
 
@@ -1468,7 +1483,7 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
             return json(res, 200, Object.assign({ ok: true, cached: true, quick: true }, hitQuick.value));
           }
           const data = await client.teamIterations({ counts: false });
-          cache.set(quickKey, { at: Date.now(), value: data });
+          setSafeCache(quickKey, data);
           return json(res, 200, Object.assign({ ok: true, quick: true }, data));
         }
         if (fresh) {
@@ -1476,7 +1491,7 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
           if (iterationsRefreshing) await iterationsRefreshing;
           dropIterationCounts();
           const data = await client.teamIterations();
-          cache.set('team-iterations', { at: Date.now(), value: data });
+          setSafeCache('team-iterations', data);
           return json(res, 200, Object.assign({ ok: true }, data));
         }
         const hit = cache.get('team-iterations');
@@ -1490,7 +1505,8 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
         if (!data) throw new Error('迭代统计读取失败，请稍后重试');
         return json(res, 200, Object.assign({ ok: true }, data));
       } catch (error) {
-        return json(res, 200, { ok: false, error: error?.message || String(error) });
+        const reason = await client.upstreamReason().catch(() => '');
+        return json(res, 200, { ok: false, error: reason || error?.message || String(error) });
       }
     }
 
