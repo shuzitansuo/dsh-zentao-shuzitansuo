@@ -3044,7 +3044,7 @@ window.__ModuleLoader__.load({
         const seq = ++dashboardSeqRef.current;
         dashboardBusyRef.current = true;
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 15000);
+        const timer = setTimeout(() => controller.abort(), 45000);
         setDashboard((prev) => Object.assign({}, prev, { loading: true, error: '' }));
         try {
           const res = await api('/zentao/api/dashboard' + (fresh ? '?fresh=1' : '') + (fresh ? '' : '?t=' + Date.now()), {
