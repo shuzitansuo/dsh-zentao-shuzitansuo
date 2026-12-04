@@ -1641,7 +1641,8 @@ window.__ModuleLoader__.load({
         try {
           const raw = localStorage.getItem(key);
           const parsed = raw ? JSON.parse(raw) : null;
-          if (parsed && typeof parsed === 'object') return Object.assign({ loading: true, error: '' }, parsed, { loaded: true });
+          // 快照只用来「立刻有东西看」，loaded 一律置 false：进入视图时会再拉一次最新数据。
+          if (parsed && typeof parsed === 'object') return Object.assign({ loading: false, error: '' }, parsed, { loaded: false });
         } catch (error) {
           /* ignore */
         }
