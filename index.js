@@ -5,6 +5,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import { createServer } from 'node:http';
@@ -912,6 +913,39 @@ export function apply(ctx, config = {}) {
   }, 1500).unref?.();
 
 
+  // 会话里「同一条内容不要建两次」：把已创建条目的指纹落在本地状态文件里。
+  const planMemoFile = path.join(stateDirPath, 'plan-memo.json');
+  let planMemoMap = null;
+  const loadPlanMemo = () => {
+    if (planMemoMap) return planMemoMap;
+    planMemoMap = new Map();
+    try {
+      const raw = JSON.parse(fsSync.readFileSync(planMemoFile, 'utf8'));
+      for (const [key, value] of Object.entries(raw || {})) {
+        if (value && typeof value === 'object') planMemoMap.set(key, value);
+      }
+    } catch (error) {
+      /* 首次运行时文件不存在，忽略 */
+    }
+    return planMemoMap;
+  };
+  const savePlanMemo = () => {
+    try {
+      const dir = path.dirname(planMemoFile);
+      fsSync.mkdirSync(dir, { recursive: true });
+      fsSync.writeFileSync(planMemoFile, JSON.stringify(Object.fromEntries(loadPlanMemo())), 'utf8');
+    } catch (error) {
+      console.warn('[zentao] 保存创建记录失败:', error && error.message ? error.message : error);
+    }
+  };
+  const planMemo = {
+    get: (key) => loadPlanMemo().get(key) || null,
+    set: (key, value) => {
+      loadPlanMemo().set(key, value);
+      savePlanMemo();
+    },
+  };
+
   const engine = createChatEngine({
     get llm() {
       return directLlm || ctx.get('llm');
@@ -938,6 +972,7 @@ export function apply(ctx, config = {}) {
       return result;
     },
     changeStatus: (body) => changeStatus(client, body, STATUS_OPTIONS),
+    planMemo,
     createTask: async (body) => {
       const result = await client.createTask(body);
       invalidate('items:');
@@ -965,7 +1000,10 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
+  // 一次会话内的创建结果备忘（token → 结果），用于中断重试时幂等返回
+const taskCreateMemo = new Map();
+
+const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
     new Promise((resolve, reject) => {
       const chunks = [];
       let size = 0;
@@ -1513,8 +1551,25 @@ export function apply(ctx, config = {}) {
 
     if (method === 'POST' && path === 'task-create') {
       const body = JSON.parse((await readBody(req)) || '{}');
+      // 一句话添加待办会带 clientToken：请求被中断后重试时直接返回上一次的结果，
+      // 避免「其实已经建好了但前端超时」导致重复创建。
+      const token = String(body.clientToken || '').slice(0, 80);
+      if (token && taskCreateMemo.has(token)) {
+        const hit = taskCreateMemo.get(token);
+        if (Date.now() - hit.at < 10 * 60 * 1000) {
+          return json(res, 200, { ok: true, result: hit.result, replayed: true });
+        }
+        taskCreateMemo.delete(token);
+      }
       try {
         const result = await client.createTask(body);
+        if (token && result && result.ok) taskCreateMemo.set(token, { at: Date.now(), result });
+        if (taskCreateMemo.size > 200) {
+          const now = Date.now();
+          for (const [key, value] of taskCreateMemo) {
+            if (now - value.at > 10 * 60 * 1000) taskCreateMemo.delete(key);
+          }
+        }
         invalidate('dashboard');
         invalidate('my-tasks');
         invalidate('items:');

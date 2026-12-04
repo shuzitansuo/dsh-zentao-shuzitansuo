@@ -93,6 +93,31 @@ window.__ModuleLoader__.load({
     const decodeRowTitles = (rows, key) =>
       (rows || []).map((row) => (row && row[key] ? Object.assign({}, row, { [key]: decodeEntities(row[key]) }) : row));
 
+    // 创建类请求：被中断（AbortError / "This operation was aborted"）时用同一
+    // clientToken 重试一次——宿主按 token 记住结果，重试不会重复创建。
+    async function apiCreate(path, payload) {
+      const clientToken = 'ct-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+      const body = JSON.stringify(Object.assign({}, payload, { clientToken }));
+      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      let lastError = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          return await api(path, {
+            method: 'POST',
+            headers: Object.assign({}, HEADERS, { 'content-type': 'application/json' }),
+            body,
+          });
+        } catch (error) {
+          lastError = error;
+          const message = error && error.message ? error.message : String(error);
+          const retryable = /abort|aborted|超时|timeout|network|Failed to fetch/i.test(message);
+          if (!retryable || attempt === 1) break;
+          await sleep(600);
+        }
+      }
+      throw lastError || new Error('创建请求失败');
+    }
+
     async function api(path, options) {
       const res = await fetch(path, Object.assign({ headers: HEADERS }, options));
       let data;
@@ -7314,26 +7339,22 @@ window.__ModuleLoader__.load({
               const target = matchIterationByTitle(title, iterations) || fallback;
               if (!target) throw new Error('未找到可用的迭代');
               const deadline = parsed.date || today;
-              const res = await api('/zentao/api/task-create', {
-                method: 'POST',
-                headers: Object.assign({}, HEADERS, { 'content-type': 'application/json' }),
-                body: JSON.stringify({
-                  title,
-                  description: '',
-                  assignedTo: me.account,
-                  priority: 3,
-                  deadline,
-                  estStarted: deadline,
-                  estimate:
-                    parsed.startTime != null && parsed.endTime != null
-                      ? Math.max(0.25, Math.round(((parsed.endTime - parsed.startTime) / 60) * 4) / 4)
-                      : parsed.startTime != null
-                        ? 0.5
-                        : 0,
-                  executionId: target.id,
-                  projectId: target.projectId,
-                  storyId: 0,
-                }),
+              const res = await apiCreate('/zentao/api/task-create', {
+                title,
+                description: '',
+                assignedTo: me.account,
+                priority: 3,
+                deadline,
+                estStarted: deadline,
+                estimate:
+                  parsed.startTime != null && parsed.endTime != null
+                    ? Math.max(0.25, Math.round(((parsed.endTime - parsed.startTime) / 60) * 4) / 4)
+                    : parsed.startTime != null
+                      ? 0.5
+                      : 0,
+                executionId: target.id,
+                projectId: target.projectId,
+                storyId: 0,
               });
               if (!res || !res.ok) throw new Error((res && res.error) || '创建任务失败');
               if (usedIterations.indexOf(target.name) < 0) usedIterations.push(target.name);
@@ -7349,7 +7370,10 @@ window.__ModuleLoader__.load({
               created += 1;
             } catch (error) {
               failed.push(raw);
-              lastError = error && error.message ? error.message : String(error);
+              const raw = error && error.message ? error.message : String(error);
+              lastError = /abort|aborted|Failed to fetch|network error/i.test(raw)
+                ? '请求被中断（服务端响应慢或连接被重置）'
+                : raw;
             }
           }
           if (created) {
