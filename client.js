@@ -7443,7 +7443,8 @@ window.__ModuleLoader__.load({
           // 每行按标题自动匹配最可能的迭代；匹配不到再落到「其他_001」
           const fallback = iterations.find((item) => String(item.name || '').trim() === '其他_001');
           const usedIterations = [];
-          for (const raw of raws) {
+          // 多行时并发 3 个创建请求（22.x 单请求 1–3 秒，串行会线性变慢）
+          const runOne = async (raw) => {
             try {
               const lineText = raw.replace(BATCH_LINE_PREFIX, '');
               const parsed = parseNaturalTask(lineText, today);
@@ -7516,12 +7517,21 @@ window.__ModuleLoader__.load({
               });
             } catch (error) {
               failed.push(raw);
-              const raw = error && error.message ? error.message : String(error);
-              lastError = /abort|aborted|Failed to fetch|network error/i.test(raw)
+              const message = error && error.message ? error.message : String(error);
+              lastError = /abort|aborted|Failed to fetch|network error/i.test(message)
                 ? '请求被中断（服务端响应慢或连接被重置）'
-                : raw;
+                : message;
             }
-          }
+          };
+          const workers = new Array(Math.min(3, raws.length)).fill(0);
+          const cursor = { index: 0 };
+          await Promise.all(workers.map(async () => {
+            while (cursor.index < raws.length) {
+              const raw = raws[cursor.index];
+              cursor.index += 1;
+              await runOne(raw);
+            }
+          }));
           if (created) {
             // 先把新任务插到本地列表里（日历立刻能看到），再让宿主在后台刷新；
             // 不再 await 全量刷新，否则添加待办要等几十秒。
@@ -7532,8 +7542,12 @@ window.__ModuleLoader__.load({
                 return Object.assign({}, prev, { tasks: add.concat(prev.tasks || []) });
               });
             }
-            loadMyTasks(false);
-            loadDashboard(false);
+            // 新任务已经乐观插入列表，界面至此就算完成；后台刷新延后 1.2 秒再做，
+            // 免得她一点「添加」就看到列表在转圈等网络。
+            setTimeout(() => {
+              loadMyTasks(false);
+              loadDashboard(false);
+            }, 1200);
           }
           if (failed.length) {
             setQuickAddText(failed.join('\n'));
