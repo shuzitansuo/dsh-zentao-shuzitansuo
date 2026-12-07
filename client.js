@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION = 'v0.2.28';
+    const PLUGIN_VERSION = 'v0.2.29';
     const HEADERS = { 'x-zentao-client': '1' };
     const LAYOUT_KEY = 'dsh-zentao-layout-v1';
     const LAYOUT_VERSION = 2;
@@ -15138,13 +15138,6 @@ window.__ModuleLoader__.load({
                         title: '打开公司的 GitHub 主页',
                       },
                       'GitHub',
-                    ),
-                    h('span', { className: 'zt-settings-sep' }, '·'),
-                    h('span', { className: 'zt-settings-copy' }, '联系我：'),
-                    h(
-                      'a',
-                      { className: 'zt-settings-link', href: 'mailto:zhumeiling@daxiang.cloud' },
-                      'zhumeiling@daxiang.cloud',
                     ),
                   ),
                 ),
