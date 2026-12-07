@@ -1,7 +1,7 @@
 {
-  "version": "0.2.31",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.31.zip",
-  "notes": "禅道网关 503 时日历添加待办自动重试；含 0.2.29 的性能大修与 0.2.30 的 BUG 视图修复。",
-  "sha256": "dec48f6bf79789441d0c2542a56d6934345baa25c429e17469263e7c79ed38c1",
-  "size": 851104
+  "version": "0.2.32",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.32.zip",
+  "notes": "新建任务弹窗提速：指派人用缓存、需求懒加载、提交带中断重试与后台刷新。",
+  "sha256": "e7c93111bd0a576efa48643b772123ed0adb5a0dcf3c1e605a5a740dc88deb67",
+  "size": 853704
 }

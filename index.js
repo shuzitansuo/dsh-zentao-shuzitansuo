@@ -1769,6 +1769,19 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
       const executionId = Number(url.searchParams.get('executionId') || 0);
       if (!executionId) return json(res, 400, { ok: false, error: 'executionId required' });
       try {
+        // 快路径：团队任务列表已经把该迭代的任务拉下来了，直接从缓存里的指派人反推，
+        // 不再为了一个下拉框单独去请求 executions/{id}/tasks（22.7 单请求 1–6 秒）。
+        const cachedRows = client.taskCache && client.taskCache.get(`team-exec:${executionId}`);
+        const cachedList = cachedRows && Array.isArray(cachedRows.value) ? cachedRows.value : [];
+        if (cachedList.length) {
+          const seen = new Map();
+          for (const task of cachedList) {
+            const account = String(task.assignedToAccount || '');
+            if (!account || account === 'closed') continue;
+            if (!seen.has(account)) seen.set(account, { value: account, label: String(task.assignedTo || account) });
+          }
+          if (seen.size) return json(res, 200, { ok: true, users: [...seen.values()], fromCache: true });
+        }
         const users = await cached(`team:${executionId}`, 5 * 60 * 1000, () => client.taskTeam(executionId));
         return json(res, 200, { ok: true, users });
       } catch (error) {

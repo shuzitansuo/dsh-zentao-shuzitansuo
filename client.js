@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION = 'v0.2.31';
+    const PLUGIN_VERSION = 'v0.2.32';
     const HEADERS = { 'x-zentao-client': '1' };
     const LAYOUT_KEY = 'dsh-zentao-layout-v1';
     const LAYOUT_VERSION = 2;
@@ -4793,9 +4793,17 @@ window.__ModuleLoader__.load({
               : prev,
           );
           if (preset) {
-            // Prefill the current iteration exactly like picking it manually.
-            loadTaskModalUsers(preset.id);
-            loadTaskModalStories(preset.id);
+            // 指派人：团队任务列表已经带了成员，先用它把下拉填满，避免为了一个下拉再等一次网络。
+            const cachedMembers = (teamTasks && Array.isArray(teamTasks.members) ? teamTasks.members : []).map((user) => ({
+              value: user.value || user.account || '',
+              label: user.label || user.name || user.account || '',
+            })).filter((user) => user.value);
+            if (cachedMembers.length) {
+              setTaskModal((prev) => (prev ? Object.assign({}, prev, { users: cachedMembers, loadingUsers: false }) : prev));
+            } else {
+              loadTaskModalUsers(preset.id);
+            }
+            // 关联研发需求不阻塞弹窗：等用户真的展开下拉时再取。
           }
         } catch (error) {
           setTaskModal((prev) => (prev ? Object.assign({}, prev, { loading: false, error: error.message }) : prev));
@@ -4858,10 +4866,7 @@ window.__ModuleLoader__.load({
         }
         setTaskModal((prev) => (prev ? Object.assign({}, prev, { submitting: true, error: '' }) : prev));
         try {
-          const res = await api('/zentao/api/task-create', {
-            method: 'POST',
-            headers: Object.assign({}, HEADERS, { 'content-type': 'application/json' }),
-            body: JSON.stringify({
+          const res = await apiCreate('/zentao/api/task-create', {
               title,
               description: String(taskModal.description || '').trim(),
               assignedTo: taskModal.assignedTo,
@@ -4870,7 +4875,6 @@ window.__ModuleLoader__.load({
               executionId: iteration.id,
               projectId: iteration.projectId,
               storyId: Number(taskModal.storyId) || 0,
-            }),
           });
           if (!res || !res.ok) throw new Error((res && res.error) || '创建任务失败');
           const created = res.result || {};
@@ -4878,12 +4882,18 @@ window.__ModuleLoader__.load({
             setCalendarDayTimes((prev) => Object.assign({}, prev, { [String(created.id)]: taskModal.startTime }));
           }
           setTaskModal(null);
-          loadMyTasks(true);
-          loadDashboard(true);
-          if (view === 'team') loadTeamTasks(true, { force: true });
-          if (selection.executionId === iteration.id) loadItems(selection.executionId, true);
+          loadMyTasks(false);
+          loadDashboard(false);
+          if (view === 'team') loadTeamTasks(false);
+          if (selection.executionId === iteration.id) loadItems(selection.executionId, false);
         } catch (error) {
-          setTaskModal((prev) => (prev ? Object.assign({}, prev, { submitting: false, error: error.message }) : prev));
+          const raw = error && error.message ? error.message : String(error);
+          const message = /abort/i.test(raw)
+            ? '请求被中断（禅道响应太慢或连接被重置），已自动重试一次仍失败，请稍后再点「确定」'
+            : /503|502|504|no available server|服务不可用/i.test(raw)
+              ? '禅道服务暂时不可用：' + raw
+              : raw;
+          setTaskModal((prev) => (prev ? Object.assign({}, prev, { submitting: false, error: message }) : prev));
         }
       };
 
@@ -8966,7 +8976,6 @@ window.__ModuleLoader__.load({
                         if (taskTitleMatchTimerRef.current) clearTimeout(taskTitleMatchTimerRef.current);
                         taskMatchedExecRef.current = String(executionId);
                         loadTaskModalUsers(executionId);
-                        loadTaskModalStories(executionId);
                       },
                     },
                     h('span', { className: 'zt-select-option-label' }, (item.projectName ? item.projectName + ' / ' : '') + item.name),
@@ -9244,7 +9253,6 @@ window.__ModuleLoader__.load({
                         });
                       });
                       loadTaskModalUsers(matched.id);
-                      loadTaskModalStories(matched.id);
                     }, 320);
                   },
                 }),
@@ -9335,7 +9343,9 @@ window.__ModuleLoader__.load({
                       disabled: !taskModal.executionId || taskModal.loadingStories,
                       'aria-haspopup': 'listbox',
                       'aria-expanded': taskModal.storyOpen ? 'true' : 'false',
-                      onClick: () =>
+                      onClick: () => {
+                        // 需求列表延迟到真正展开下拉时再取（弹窗打开时不额外发请求）。
+                        const needLoad = !taskModal.stories.length && !taskModal.loadingStories;
                         setTaskModal((prev) =>
                           prev
                             ? Object.assign({}, prev, {
@@ -9345,7 +9355,9 @@ window.__ModuleLoader__.load({
                                 assigneeOpen: false,
                               })
                             : prev,
-                        ),
+                        );
+                        if (!taskModal.storyOpen && needLoad) loadTaskModalStories(taskModal.executionId);
+                      },
                     },
                     selectedStory
                       ? h(
