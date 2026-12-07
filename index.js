@@ -922,7 +922,7 @@ export function apply(ctx, config = {}) {
   const refreshTeamStories = () => {
     if (storiesRefreshing) return storiesRefreshing;
     storiesRefreshing = client
-      .teamStories()
+      .refreshTeamStories()
       .then((data) => {
         cache.set('team-stories', { at: Date.now(), value: data });
         return data;
@@ -1012,7 +1012,7 @@ export function apply(ctx, config = {}) {
       () => refreshTeamStories(),
       () => refreshTeamIterations(),
       () => refreshTeamBrief(),
-      () => cached('team-bugs', 0, () => client.teamBugs()).then((value) => setCache('team-bugs', value)),
+      () => cached('team-bugs', 0, () => client.refreshTeamBugs()).then((value) => setCache('team-bugs', value)),
       () => client.dashboard().then((value) => setCache('dashboard', value)),
     ];
     for (const step of steps) {
@@ -1376,7 +1376,7 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
       const fresh = url.searchParams.get('fresh') === '1';
       try {
         const data = fresh
-          ? await client.teamBugs()
+          ? await client.refreshTeamBugs()
           : await cached('team-bugs', 3 * 60 * 1000, () => client.teamBugs());
         if (fresh) cache.set('team-bugs', { at: Date.now(), value: data });
         return json(res, 200, Object.assign({ ok: true }, data));
