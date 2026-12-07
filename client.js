@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION = 'v0.2.30';
+    const PLUGIN_VERSION = 'v0.2.31';
     const HEADERS = { 'x-zentao-client': '1' };
     const LAYOUT_KEY = 'dsh-zentao-layout-v1';
     const LAYOUT_VERSION = 2;
@@ -7466,7 +7466,7 @@ window.__ModuleLoader__.load({
               const target = matchIterationByTitle(title, iterations) || fallback;
               if (!target) throw new Error('未找到可用的迭代');
               const deadline = parsed.date || today;
-              const res = await apiCreate('/zentao/api/task-create', {
+              const payload = {
                 title,
                 description: '',
                 assignedTo: me.account,
@@ -7482,7 +7482,18 @@ window.__ModuleLoader__.load({
                 executionId: target.id,
                 projectId: target.projectId,
                 storyId: 0,
-              });
+              };
+              // 禅道网关偶发 503 no available server；这种是临时的，自动重试两次。
+              let res = null;
+              for (let attempt = 0; attempt < 3; attempt += 1) {
+                res = await apiCreate('/zentao/api/task-create', payload);
+                if (res && res.ok) break;
+                const msg = String((res && res.error) || '');
+                const transient = /503|502|504|no available server|bad gateway|服务不可用|请求被中断/i.test(msg);
+                if (!transient || attempt === 2) break;
+                setQuickAddMessage({ tone: '', text: '禅道服务暂时不可用，正在重试（' + (attempt + 2) + '/3）…' });
+                await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 2000 : 5000));
+              }
               if (!res || !res.ok) throw new Error((res && res.error) || '创建任务失败');
               if (usedIterations.indexOf(target.name) < 0) usedIterations.push(target.name);
               const item = res.result || {};

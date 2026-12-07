@@ -1,7 +1,7 @@
 {
-  "version": "0.2.30",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.30.zip",
-  "notes": "修复 0.2.29 打开 BUG 视图白屏的问题；其余同 0.2.29（性能大修、会话创建三类实体、日历添加快捷、BUG 概览归属）。",
-  "sha256": "efe12cd6ec9079f419fb49d89b1eb47669a3e18fe249ae9da414fa6851f22fc1",
-  "size": 850787
+  "version": "0.2.31",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.31.zip",
+  "notes": "禅道网关 503 时日历添加待办自动重试；含 0.2.29 的性能大修与 0.2.30 的 BUG 视图修复。",
+  "sha256": "dec48f6bf79789441d0c2542a56d6934345baa25c429e17469263e7c79ed38c1",
+  "size": 851104
 }
