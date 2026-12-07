@@ -12053,8 +12053,8 @@ window.__ModuleLoader__.load({
         const memberMap = new Map();
         const execMap = new Map();
         bugs.forEach((item) => {
-          const account = String(item.assignedToAccount || '');
-          if (!memberMap.has(account)) memberMap.set(account, item.assignedTo || '未指派');
+          const owner = bugOwner(item);
+          if (!memberMap.has(owner.account)) memberMap.set(owner.account, owner.name || '未指派');
           const execId = String(item.executionId || '');
           if (execId && !execMap.has(execId)) execMap.set(execId, item.executionLabel || execId);
         });
@@ -12064,14 +12064,21 @@ window.__ModuleLoader__.load({
         const executions = [...execMap.entries()]
           .map(([id, label]) => ({ id, label }))
           .sort((a, b) => String(a.label).localeCompare(String(b.label), 'zh-Hans-CN'));
+        // 禅道把关闭 BUG 的指派账号写成 closed/system，真实归属人是解决人
+        const bugOwner = (item) => {
+          const acc = String((item && item.assignedToAccount) || '');
+          if (acc && acc !== 'closed' && acc !== 'system') return { account: acc, name: item.assignedTo || acc };
+          const racc = String((item && item.resolvedByAccount) || '');
+          return { account: racc, name: (item && item.resolvedBy) || racc || '' };
+        };
         // 禅道「由谁解决」里的时间就是 resolvedDate，不要再掺 closedDate。
         const resolvedOf = (item) => String(item.resolvedDate || '');
         const needle = String(bugFilters.q || '').trim().toLowerCase();
         const filtered = bugs.filter((item) => {
           if (bugFilters.status && String(item.status || '') !== bugFilters.status) return false;
           if (bugFilters.member === '__none__') {
-            if (String(item.assignedToAccount || '')) return false;
-          } else if (bugFilters.member && String(item.assignedToAccount || '') !== bugFilters.member) return false;
+            if (bugOwner(item).account) return false;
+          } else if (bugFilters.member && bugOwner(item).account !== bugFilters.member) return false;
           if (bugFilters.execution && String(item.executionId || '') !== bugFilters.execution) return false;
           if (bugFilters.resolvedFrom || bugFilters.resolvedTo) {
             const day = resolvedOf(item);
@@ -12085,8 +12092,10 @@ window.__ModuleLoader__.load({
         // 顶部卡片：按指派人汇总 激活 / 已解决 / 已关闭
         const bugCardMap = new Map();
         bugs.forEach((item) => {
-          const key = String(item.assignedToAccount || '');
-          const entry = bugCardMap.get(key) || { key, label: item.assignedTo || '未指派', active: 0, resolved: 0, closed: 0 };
+          // 关闭的 BUG 在禅道里指派账号是 closed/system，真实归属人是解决人
+          const owner = bugOwner(item);
+          const key = owner.account;
+          const entry = bugCardMap.get(key) || { key, label: owner.name || '未指派', active: 0, resolved: 0, closed: 0 };
           if (item.status === 'active') entry.active += 1;
           else if (item.status === 'resolved') entry.resolved += 1;
           else if (item.status === 'closed') entry.closed += 1;
