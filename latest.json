@@ -1,7 +1,7 @@
 {
-  "version": "0.2.29",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.29.zip",
-  "notes": "全面提速：重接口缓存落盘与后台保活、四个列表先出本地快照、任务完成乐观更新；BUG 视图不再强制全量刷新，列表改用聚合缓存快路径；会话里可识别任务/研发需求/BUG 并防重复创建；日历添加待办并发创建、立即出结果；BUG 概览按真实归属人汇总。详见 CHANGELOG。",
-  "sha256": "7e85dcc8a9a764489be964d864feeddc241ad4a7c8a239284f1faeacd69972bd",
-  "size": 850724
+  "version": "0.2.30",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.30.zip",
+  "notes": "修复 0.2.29 打开 BUG 视图白屏的问题；其余同 0.2.29（性能大修、会话创建三类实体、日历添加快捷、BUG 概览归属）。",
+  "sha256": "efe12cd6ec9079f419fb49d89b1eb47669a3e18fe249ae9da414fa6851f22fc1",
+  "size": 850787
 }

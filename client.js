@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION = 'v0.2.29';
+    const PLUGIN_VERSION = 'v0.2.30';
     const HEADERS = { 'x-zentao-client': '1' };
     const LAYOUT_KEY = 'dsh-zentao-layout-v1';
     const LAYOUT_VERSION = 2;
@@ -12050,6 +12050,13 @@ window.__ModuleLoader__.load({
         };
 
         const bugs = teamBugs.bugs || [];
+        // 禅道把关闭 BUG 的指派账号写成 closed/system，真实归属人是解决人
+        const bugOwner = (item) => {
+          const acc = String((item && item.assignedToAccount) || '');
+          if (acc && acc !== 'closed' && acc !== 'system') return { account: acc, name: item.assignedTo || acc };
+          const racc = String((item && item.resolvedByAccount) || '');
+          return { account: racc, name: (item && item.resolvedBy) || racc || '' };
+        };
         const memberMap = new Map();
         const execMap = new Map();
         bugs.forEach((item) => {
@@ -12064,13 +12071,6 @@ window.__ModuleLoader__.load({
         const executions = [...execMap.entries()]
           .map(([id, label]) => ({ id, label }))
           .sort((a, b) => String(a.label).localeCompare(String(b.label), 'zh-Hans-CN'));
-        // 禅道把关闭 BUG 的指派账号写成 closed/system，真实归属人是解决人
-        const bugOwner = (item) => {
-          const acc = String((item && item.assignedToAccount) || '');
-          if (acc && acc !== 'closed' && acc !== 'system') return { account: acc, name: item.assignedTo || acc };
-          const racc = String((item && item.resolvedByAccount) || '');
-          return { account: racc, name: (item && item.resolvedBy) || racc || '' };
-        };
         // 禅道「由谁解决」里的时间就是 resolvedDate，不要再掺 closedDate。
         const resolvedOf = (item) => String(item.resolvedDate || '');
         const needle = String(bugFilters.q || '').trim().toLowerCase();
