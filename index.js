@@ -1343,12 +1343,29 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
       };
       const load = loaders[type];
       // 最快路径：团队聚合缓存里已经有这个迭代的数据，直接切一刀返回，不再打禅道。
-      const perExecPrefix = { story: 'team-story-exec:', task: 'team-exec:', bug: 'team-bug-exec:' }[type];
-      if (!fresh && perExecPrefix) {
-        const perExec = client.taskCache.get(perExecPrefix + executionId);
-        if (perExec && Array.isArray(perExec.value) && perExec.value.length) {
-          return json(res, 200, { ok: true, cached: true, fromAggregate: true, items: perExec.value, type });
+      const fromAggregateCache = () => {
+        const perExecPrefix = { story: 'team-story-exec:', task: 'team-exec:', bug: 'team-bug-exec:' }[type];
+        if (perExecPrefix) {
+          const perExec = client.taskCache.get(perExecPrefix + executionId);
+          if (perExec && Array.isArray(perExec.value) && perExec.value.length) return perExec.value;
         }
+        const allKey = type === 'story' ? 'team-stories-all' : type === 'bug' ? 'team-bugs-all' : '';
+        if (!allKey) return null;
+        const all = client.taskCache.get(allKey);
+        const rows = all && all.value && (type === 'story' ? all.value.stories : all.value.bugs);
+        if (!Array.isArray(rows) || !rows.length) return null;
+        const target = Number(executionId) || 0;
+        const hit = rows.filter((row) => {
+          if (!row) return false;
+          if (Number(row.executionId) === target) return true;
+          if (type !== 'story' || !Array.isArray(row.iterations)) return false;
+          return row.iterations.some((text) => String(text).includes('#' + target));
+        });
+        return hit.length ? hit : null;
+      };
+      if (!fresh) {
+        const cachedRows = fromAggregateCache();
+        if (cachedRows) return json(res, 200, { ok: true, cached: true, fromAggregate: true, items: cachedRows, type });
       }
       // 22.x 单请求 0.2–6 秒，这几种列表缓存长一点：默认 10 分钟，手动刷新走 fresh=1。
       const ttl = 10 * 60 * 1000;
