@@ -862,7 +862,8 @@ export function apply(ctx, config = {}) {
     'team-iterations-quick',
     'iterations',
   ]);
-  const isSnapshotKey = (key) => SNAPSHOT_KEYS.has(String(key)) || String(key).startsWith('team-brief:');
+  const itemsRefreshing = new Set();
+  const isSnapshotKey = (key) => SNAPSHOT_KEYS.has(String(key)) || String(key).startsWith('team-brief:') || String(key).startsWith('items:');
   const loadCacheSnapshot = () => {
     try {
       const raw = JSON.parse(fsSync.readFileSync(CACHE_SNAPSHOT_FILE, 'utf8'));
@@ -1341,9 +1342,32 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
         report: () => client.testReports(executionId),
       };
       const load = loaders[type];
-      const ttl = type === 'report' ? 5 * 60 * 1000 : type === 'story' || type === 'bug' ? 15000 : 20000;
-      const items = fresh ? await load() : await cached(`items:${type}:${executionId}`, ttl, load);
-      if (fresh) cache.set(`items:${type}:${executionId}`, { at: Date.now(), value: items });
+      // 最快路径：团队聚合缓存里已经有这个迭代的数据，直接切一刀返回，不再打禅道。
+      const perExecPrefix = { story: 'team-story-exec:', task: 'team-exec:', bug: 'team-bug-exec:' }[type];
+      if (!fresh && perExecPrefix) {
+        const perExec = client.taskCache.get(perExecPrefix + executionId);
+        if (perExec && Array.isArray(perExec.value) && perExec.value.length) {
+          return json(res, 200, { ok: true, cached: true, fromAggregate: true, items: perExec.value, type });
+        }
+      }
+      // 22.x 单请求 0.2–6 秒，这几种列表缓存长一点：默认 10 分钟，手动刷新走 fresh=1。
+      const ttl = 10 * 60 * 1000;
+      const key = `items:${type}:${executionId}`;
+      if (!fresh) {
+        const hit = cache.get(key);
+        if (hit) {
+          if (Date.now() - hit.at > 60 * 1000 && !itemsRefreshing.has(key)) {
+            itemsRefreshing.add(key);
+            Promise.resolve(load())
+              .then((value) => cache.set(key, { at: Date.now(), value }))
+              .catch(() => null)
+              .finally(() => itemsRefreshing.delete(key));
+          }
+          return json(res, 200, { ok: true, cached: true, items: hit.value, type });
+        }
+      }
+      const items = await load();
+      cache.set(key, { at: Date.now(), value: items });
       return json(res, 200, { ok: true, items, type });
     }
 
