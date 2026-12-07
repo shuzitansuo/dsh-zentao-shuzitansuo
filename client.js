@@ -3474,7 +3474,7 @@ window.__ModuleLoader__.load({
         }
       };
 
-      const runCaldavAccountTest = async (accountId) => {
+      const runCaldavAccountTest = async (account, accountId) => {
         if (caldavBusy) return;
         setCaldavBusy('test');
         setCaldavMessage(null);
@@ -3482,7 +3482,8 @@ window.__ModuleLoader__.load({
           const res = await api('/zentao/api/caldav-test', {
             method: 'POST',
             headers: Object.assign({}, HEADERS, { 'content-type': 'application/json' }),
-            body: JSON.stringify({ accountId }),
+            // 顺带把表单里的账户一起发过去：没保存也能测。
+            body: JSON.stringify({ accountId, account: account || null }),
           });
           if (!res || !res.ok) throw new Error((res && res.error) || '连接失败');
           setCaldavMessage({
@@ -14629,7 +14630,7 @@ window.__ModuleLoader__.load({
                                                     className: 'zt-btn zt-btn-ghost zt-btn-sm',
                                                     type: 'button',
                                                     disabled: Boolean(caldavBusy),
-                                                    onClick: () => runCaldavAccountTest(item.id),
+                                                    onClick: () => runCaldavAccountTest(item, item.id || item.url || item.user),
                                                   },
                                                   '测试',
                                                 ),

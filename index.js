@@ -602,9 +602,47 @@ export function apply(ctx, config = {}) {
     }
     return { ok: true, calendar: 'CalDAV（' + okCount + ' / ' + conf.accounts.length + ' 个账户可用）', upcoming: total, sample: samples.slice(0, 5), accounts: perAccount };
   };
+  const testCaldavInline = async (raw) => {
+    const account = {
+      id: String((raw && raw.id) || 'inline'),
+      name: String((raw && raw.name) || '未保存的账户'),
+      url: String((raw && raw.url) || '').trim(),
+      user: String((raw && raw.user) || '').trim(),
+      password: String((raw && raw.password) || ''),
+    };
+    if (!account.url || !account.user) return { ok: false, error: '地址和用户名不能为空' };
+    if (!account.password) {
+      const saved = parseCaldavAccounts(settings).find((one) => one.url === account.url && one.user === account.user);
+      account.password = saved ? saved.password : '';
+    }
+    if (!account.password) return { ok: false, error: '请先填写密码' };
+    try {
+      const caldav = createCalDavClient({ serverUrl: account.url, username: account.user, password: account.password });
+      const calendar = await caldav.discoverCalendar();
+      const today = new Date();
+      const { events } = await caldav.fetchEvents({
+        from: new Date(today.getFullYear(), today.getMonth(), today.getDate()),
+        to: new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7),
+      });
+      return {
+        ok: true,
+        calendar: calendar && calendar.name ? calendar.name : '日历',
+        upcoming: (events || []).length,
+        sample: (events || []).slice(0, 5).map((event) => ({ title: event.title, dateKey: event.dateKey, startTime: event.startTime })),
+      };
+    } catch (error) {
+      return { ok: false, error: error?.message || String(error) };
+    }
+  };
+
   const testCaldavAccount = async (accountId) => {
     const conf = caldavSettings();
-    const account = conf.accounts.find((item) => item.id === accountId);
+    const wanted = String(accountId || '');
+    // 兼容前端只传 url/user、或账号只有一个时的场景，避免「找不到这个账户」。
+    const account =
+      conf.accounts.find((item) => item.id === wanted) ||
+      conf.accounts.find((item) => item.url === wanted || item.user === wanted) ||
+      (conf.accounts.length === 1 ? conf.accounts[0] : null);
     if (!account) return { ok: false, error: '找不到这个账户' };
     try {
       const caldav = createCalDavClient({ serverUrl: account.url, username: account.user, password: account.password });
@@ -1368,6 +1406,10 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
     if (method === 'POST' && path === 'caldav-test') {
       const body = JSON.parse((await readBody(req)) || '{}');
       const accountId = String((body && body.accountId) || '');
+      // 前端可能传未保存的账户（刚填完就点「测试」），直接用它测，不必先保存。
+      if (body && body.account && body.account.url) {
+        return json(res, 200, await testCaldavInline(body.account));
+      }
       const result = accountId ? await testCaldavAccount(accountId) : await testCaldav();
       return json(res, 200, result);
     }
@@ -1805,14 +1847,21 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
           }
           const accounts = incoming
             .map((item, index) => {
-              const id = String((item && item.id) || 'acct-' + (index + 1));
-              const previous = byId.get(id) || {};
+              const url = String((item && item.url) || '').trim();
+              const user = String((item && item.user) || '').trim();
+              const id = String((item && item.id) || '');
+              // 没带 id 时，按 url+账号 找回原账户，保证密码不会因为 id 变化被清掉。
+              const previous =
+                byId.get(id) ||
+                existing.find((one) => one.url === url && one.user === user) ||
+                {};
+              const accountId = id || previous.id || 'acct-' + (index + 1);
               const password = item && item.password ? String(item.password) : String(previous.password || '');
               return {
-                id,
+                id: accountId,
                 name: String((item && item.name) || '').trim() || 'CalDAV 账户 ' + (index + 1),
-                url: String((item && item.url) || '').trim(),
-                user: String((item && item.user) || '').trim(),
+                url,
+                user,
                 password,
               };
             })
