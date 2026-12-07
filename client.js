@@ -3049,16 +3049,37 @@ window.__ModuleLoader__.load({
         }
       }, []);
 
-      const loadItems = useCallback(async (executionId, fresh = false) => {
+      // 只先拉「当前 tab」那一种，其余四种在后台补齐：
+      // 22.x 单个接口 0.2–1s，原来一次并发 5 个再等全部完成，首屏自然慢。
+      const loadItems = useCallback(async (executionId, fresh = false, focusType = '') => {
         if (!executionId) {
           setItems({ story: [], bug: [], task: [], testtask: [], report: [] });
           return;
         }
+        const types = ['story', 'bug', 'task', 'testtask', 'report'];
+        const focus = types.includes(focusType) ? focusType : '';
+        const suffix = '&executionId=' + executionId + (fresh ? '&fresh=1' : '');
         setLoading(true);
         setListError('');
-        const suffix = '&executionId=' + executionId + (fresh ? '&fresh=1' : '');
         try {
-          const types = ['story', 'bug', 'task', 'testtask', 'report'];
+          if (focus) {
+            const first = await api('/zentao/api/items?type=' + focus + suffix);
+            const focusRows = (first && first.items) || [];
+            setItems((prev) => Object.assign({}, prev, { [focus]: focusRows }));
+            setLoading(false);
+            const rest = types.filter((type) => type !== focus);
+            Promise.all(rest.map((type) => api('/zentao/api/items?type=' + type + suffix).catch(() => null)))
+              .then((results) => {
+                const patch = {};
+                rest.forEach((type, index) => {
+                  const rows = results[index] && results[index].items;
+                  if (Array.isArray(rows)) patch[type] = rows;
+                });
+                if (Object.keys(patch).length) setItems((prev) => Object.assign({}, prev, patch));
+              })
+              .catch(() => null);
+            return;
+          }
           const res = await Promise.all(types.map((type) => api('/zentao/api/items?type=' + type + suffix)));
           const next = { story: [], bug: [], task: [], testtask: [], report: [] };
           types.forEach((type, index) => {
@@ -3071,6 +3092,21 @@ window.__ModuleLoader__.load({
           setLoading(false);
         }
       }, []);
+
+      // 切 tab 时如果这一种还没拉过，就单独补拉（不再整批重取）。
+      const itemsExecRef = useRef(0);
+      const itemsLoadedRef = useRef({});
+      useEffect(() => {
+        const execId = Number(selection.executionId) || 0;
+        if (!execId) return;
+        if (itemsExecRef.current !== execId) {
+          itemsExecRef.current = execId;
+          itemsLoadedRef.current = {};
+        }
+        if (itemsLoadedRef.current[tab]) return;
+        itemsLoadedRef.current[tab] = true;
+        loadItems(execId, false, tab);
+      }, [tab, selection.executionId, loadItems]);
 
       const loadDashboard = useCallback(async (fresh = false) => {
         if (dashboardBusyRef.current) return;
@@ -3446,7 +3482,7 @@ window.__ModuleLoader__.load({
           await refreshModels();
           loadTree();
           if (selection.projectId) loadExecs(selection.projectId);
-          if (selection.executionId) loadItems(selection.executionId);
+          if (selection.executionId) loadItems(selection.executionId, false, tab);
           loadDashboard(true);
           loadMyTasks(true);
         } catch (error) {
@@ -3696,7 +3732,7 @@ window.__ModuleLoader__.load({
           if (!res || !res.ok) throw new Error((res && res.error) || '完成任务失败');
           loadMyTasks(false);
           loadDashboard(false);
-          if (selection.executionId) loadItems(selection.executionId);
+          if (selection.executionId) loadItems(selection.executionId, false, tab);
           if (dayTaskId && String(dayTaskId) === String(task.id)) refreshDayTaskDetail(task.id);
         } catch (error) {
           patchLocalTask(task.id, { done: false, status: task.status || 'wait', statusText: task.statusText || '未开始' });
@@ -3753,7 +3789,7 @@ window.__ModuleLoader__.load({
           if (!res || !res.ok) throw new Error((res && res.error) || '修改任务状态失败');
           loadMyTasks(false);
           loadDashboard(false);
-          if (selection.executionId) loadItems(selection.executionId);
+          if (selection.executionId) loadItems(selection.executionId, false, tab);
           if (dayTaskId && String(dayTaskId) === String(task.id)) refreshDayTaskDetail(task.id);
         } catch (error) {
           patchLocalTask(task.id, { done: true, status: 'done', statusText: '已完成' });
@@ -4544,7 +4580,7 @@ window.__ModuleLoader__.load({
           });
           if (!res || !res.ok) throw new Error((res && res.error) || '创建失败');
           setItemModal(null);
-          if (selection.executionId) loadItems(selection.executionId);
+          if (selection.executionId) loadItems(selection.executionId, false, tab);
           loadDashboard(true);
         } catch (error) {
           setItemModal((prev) => (prev ? Object.assign({}, prev, { submitting: false, error: error.message }) : prev));
