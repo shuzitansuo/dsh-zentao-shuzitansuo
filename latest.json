@@ -1,7 +1,7 @@
 {
-  "version": "0.2.28",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.28.zip",
-  "notes": "适配禅道开源版 22.7：读写接口全部改为 REST 优先（旧页面仅兜底），修复 BUG 指派人/状态、任务优先级、需求阶段等无法修改的问题；新增多账户 CalDAV 与本机日历日程同步、团队投入时间、日程概览页等。详见 CHANGELOG。",
-  "sha256": "3d071025faec6b22f07d3516762d3f87d708ea1056228d901379fb37fa2826a8",
-  "size": 839294
+  "version": "0.2.29",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.29.zip",
+  "notes": "全面提速：重接口缓存落盘与后台保活、四个列表先出本地快照、任务完成乐观更新；BUG 视图不再强制全量刷新，列表改用聚合缓存快路径；会话里可识别任务/研发需求/BUG 并防重复创建；日历添加待办并发创建、立即出结果；BUG 概览按真实归属人汇总。详见 CHANGELOG。",
+  "sha256": "7e85dcc8a9a764489be964d864feeddc241ad4a7c8a239284f1faeacd69972bd",
+  "size": 850724
 }

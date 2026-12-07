@@ -5,6 +5,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import { createServer } from 'node:http';
@@ -44,6 +45,8 @@ const ASSET_TYPES = {
 };
 // Dashboard statistics fan out across projects/iterations; keep them warm.
 const DASHBOARD_TTL = 5 * 60 * 1000;
+const MY_TASKS_TTL = 60 * 1000;
+let myTasksRefreshing = null;
 // 团队概况要跑 stories/tasks/bugs 三份聚合，比迭代统计更重，同样先回旧值再刷新。
 const BRIEF_STALE_MS = 30 * 60 * 1000;
 const BRIEF_FRESH_MS = 5 * 60 * 1000;
@@ -297,6 +300,13 @@ export function apply(ctx, config = {}) {
     deepseekBaseUrl: config.deepseekBaseUrl || 'https://api.deepseek.com',
     deepseekModel: config.deepseekModel || 'deepseek-chat',
   };
+  const logger = (() => {
+    try {
+      return typeof ctx.logger === 'function' ? ctx.logger('zentao') : null;
+    } catch (error) {
+      return null;
+    }
+  })();
   const settings = loadSettings(defaults);
   const client = new ZenTaoClient({
     baseUrl: settings.baseUrl,
@@ -592,9 +602,47 @@ export function apply(ctx, config = {}) {
     }
     return { ok: true, calendar: 'CalDAV（' + okCount + ' / ' + conf.accounts.length + ' 个账户可用）', upcoming: total, sample: samples.slice(0, 5), accounts: perAccount };
   };
+  const testCaldavInline = async (raw) => {
+    const account = {
+      id: String((raw && raw.id) || 'inline'),
+      name: String((raw && raw.name) || '未保存的账户'),
+      url: String((raw && raw.url) || '').trim(),
+      user: String((raw && raw.user) || '').trim(),
+      password: String((raw && raw.password) || ''),
+    };
+    if (!account.url || !account.user) return { ok: false, error: '地址和用户名不能为空' };
+    if (!account.password) {
+      const saved = parseCaldavAccounts(settings).find((one) => one.url === account.url && one.user === account.user);
+      account.password = saved ? saved.password : '';
+    }
+    if (!account.password) return { ok: false, error: '请先填写密码' };
+    try {
+      const caldav = createCalDavClient({ serverUrl: account.url, username: account.user, password: account.password });
+      const calendar = await caldav.discoverCalendar();
+      const today = new Date();
+      const { events } = await caldav.fetchEvents({
+        from: new Date(today.getFullYear(), today.getMonth(), today.getDate()),
+        to: new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7),
+      });
+      return {
+        ok: true,
+        calendar: calendar && calendar.name ? calendar.name : '日历',
+        upcoming: (events || []).length,
+        sample: (events || []).slice(0, 5).map((event) => ({ title: event.title, dateKey: event.dateKey, startTime: event.startTime })),
+      };
+    } catch (error) {
+      return { ok: false, error: error?.message || String(error) };
+    }
+  };
+
   const testCaldavAccount = async (accountId) => {
     const conf = caldavSettings();
-    const account = conf.accounts.find((item) => item.id === accountId);
+    const wanted = String(accountId || '');
+    // 兼容前端只传 url/user、或账号只有一个时的场景，避免「找不到这个账户」。
+    const account =
+      conf.accounts.find((item) => item.id === wanted) ||
+      conf.accounts.find((item) => item.url === wanted || item.user === wanted) ||
+      (conf.accounts.length === 1 ? conf.accounts[0] : null);
     if (!account) return { ok: false, error: '找不到这个账户' };
     try {
       const caldav = createCalDavClient({ serverUrl: account.url, username: account.user, password: account.password });
@@ -769,6 +817,23 @@ export function apply(ctx, config = {}) {
 
   const cache = new Map();
   let dashboardRefreshing = false;
+  // 空结果不覆盖已有数据：禅道偶发 503 时会把聚合刷成空，界面跟着变空。
+  const hasRows = (value) => {
+    if (!value) return false;
+    if (Array.isArray(value)) return value.length > 0;
+    if (Array.isArray(value.iterations)) return value.iterations.length > 0;
+    if (Array.isArray(value.tasks)) return value.tasks.length > 0;
+    if (Array.isArray(value.stories)) return value.stories.length > 0;
+    if (Array.isArray(value.bugs)) return value.bugs.length > 0;
+    if (value.lists) return Object.values(value.lists).some((list) => Array.isArray(list) && list.length > 0);
+    return true;
+  };
+  const setSafeCache = (key, value) => {
+    const prev = cache.get(key);
+    if (!hasRows(value) && prev && hasRows(prev.value)) return prev.value;
+    cache.set(key, { at: Date.now(), value });
+    return value;
+  };
   const cached = async (key, ttl, load) => {
     const hit = cache.get(key);
     if (hit && Date.now() - hit.at < ttl) return hit.value;
@@ -776,9 +841,64 @@ export function apply(ctx, config = {}) {
     cache.set(key, { at: Date.now(), value });
     return value;
   };
+  // 写操作后把相关缓存标成「过期但可用」：接口先回旧值（毫秒级），后台再刷新。
+  const markStale = (...prefixes) => {
+    for (const [key, entry] of cache.entries()) {
+      if (prefixes.some((prefix) => key.startsWith(prefix))) entry.at = 0;
+    }
+  };
   const invalidate = (prefix) => {
     for (const key of [...cache.keys()]) if (key.startsWith(prefix)) cache.delete(key);
   };
+  // 重启后不要从零重算：把重接口的缓存落盘，启动时先加载（随后后台刷新）。
+  const CACHE_SNAPSHOT_FILE = path.join(stateDirPath, 'cache-snapshot.json');
+  const SNAPSHOT_KEYS = new Set([
+    'dashboard',
+    'my-tasks',
+    'team-tasks',
+    'team-stories',
+    'team-bugs',
+    'team-iterations',
+    'team-iterations-quick',
+    'iterations',
+  ]);
+  const itemsRefreshing = new Set();
+  const isSnapshotKey = (key) => SNAPSHOT_KEYS.has(String(key)) || String(key).startsWith('team-brief:') || String(key).startsWith('items:');
+  const loadCacheSnapshot = () => {
+    try {
+      const raw = JSON.parse(fsSync.readFileSync(CACHE_SNAPSHOT_FILE, 'utf8'));
+      let loaded = 0;
+      for (const [key, entry] of Object.entries(raw || {})) {
+        if (!isSnapshotKey(key)) continue;
+        if (!entry || typeof entry !== 'object') continue;
+        cache.set(key, { at: Number(entry.at) || 0, value: entry.value });
+        loaded += 1;
+      }
+      return loaded;
+    } catch (error) {
+      return 0;
+    }
+  };
+  const saveCacheSnapshot = () => {
+    try {
+      const out = {};
+      for (const [key, entry] of cache.entries()) {
+        if (!isSnapshotKey(key)) continue;
+        out[key] = { at: entry.at, value: entry.value };
+      }
+      fsSync.writeFileSync(CACHE_SNAPSHOT_FILE, JSON.stringify(out));
+    } catch (error) {
+      /* 落盘失败不影响使用 */
+    }
+  };
+  const snapshotLoaded = loadCacheSnapshot();
+  if (snapshotLoaded) logger?.info?.('zentao: 已从磁盘恢复 ' + snapshotLoaded + ' 份缓存快照');
+  const snapshotTimer = setInterval(saveCacheSnapshot, 30 * 1000);
+  ctx.effect(() => () => {
+    clearInterval(snapshotTimer);
+    saveCacheSnapshot();
+  });
+
   const invalidateTeamTasks = () => {
     invalidate('team-tasks');
     for (const key of [...client.taskCache.keys()]) if (String(key).startsWith('team-exec:')) client.taskCache.delete(key);
@@ -794,10 +914,7 @@ export function apply(ctx, config = {}) {
     if (iterationsRefreshing) return iterationsRefreshing;
     iterationsRefreshing = Promise.resolve()
       .then(() => client.teamIterations())
-      .then((data) => {
-        cache.set('team-iterations', { at: Date.now(), value: data });
-        return data;
-      })
+      .then((data) => setSafeCache('team-iterations', data))
       .catch(() => null)
       .then((value) => {
         iterationsRefreshing = null;
@@ -844,7 +961,7 @@ export function apply(ctx, config = {}) {
   const refreshTeamStories = () => {
     if (storiesRefreshing) return storiesRefreshing;
     storiesRefreshing = client
-      .teamStories()
+      .refreshTeamStories()
       .then((data) => {
         cache.set('team-stories', { at: Date.now(), value: data });
         return data;
@@ -900,6 +1017,15 @@ export function apply(ctx, config = {}) {
       if (!cache.has('team-stories')) refreshTeamStories();
       if (!cache.has('team-tasks')) refreshTeamTasks();
     };
+    // 日历/仪表盘都要 my-tasks：启动时就后台拉一份，进日历不再等。
+    const warmMyTasks = () => {
+      if (cache.has('my-tasks')) return;
+      client
+        .myTasks()
+        .then((value) => cache.set('my-tasks', { at: Date.now(), value }))
+        .catch(() => {});
+    };
+    warmMyTasks();
     if (cache.has('dashboard')) {
       warmIterations();
       return;
@@ -911,6 +1037,73 @@ export function apply(ctx, config = {}) {
       .then(warmIterations);
   }, 1500).unref?.();
 
+  // 后台保活：每隔几分钟把重接口的缓存刷一遍，用户点开任何视图都直接命中缓存，
+  // 而不是等一次 10 秒以上的现场聚合。
+  const WARM_INTERVAL_MS = 3 * 60 * 1000;
+  let warmRunning = false;
+  const warmCycle = async () => {
+    if (warmRunning) return;
+    warmRunning = true;
+    const setCache = (key, value) => setSafeCache(key, value);
+    const steps = [
+      () => client.myTasks().then((value) => setCache('my-tasks', value)),
+      () => refreshTeamTasks(),
+      () => refreshTeamStories(),
+      () => refreshTeamIterations(),
+      () => refreshTeamBrief(),
+      () => cached('team-bugs', 0, () => client.refreshTeamBugs()).then((value) => setCache('team-bugs', value)),
+      () => client.dashboard().then((value) => setCache('dashboard', value)),
+    ];
+    for (const step of steps) {
+      try {
+        await step();
+      } catch (error) {
+        /* 单步失败不影响其它缓存 */
+      }
+    }
+    warmRunning = false;
+    saveCacheSnapshot();
+  };
+  const warmTimer = setInterval(warmCycle, WARM_INTERVAL_MS);
+  warmTimer.unref?.();
+  ctx.effect(() => () => clearInterval(warmTimer));
+  setTimeout(() => {
+    warmCycle().catch(() => {});
+  }, 20 * 1000).unref?.();
+
+
+  // 会话里「同一条内容不要建两次」：把已创建条目的指纹落在本地状态文件里。
+  const planMemoFile = path.join(stateDirPath, 'plan-memo.json');
+  let planMemoMap = null;
+  const loadPlanMemo = () => {
+    if (planMemoMap) return planMemoMap;
+    planMemoMap = new Map();
+    try {
+      const raw = JSON.parse(fsSync.readFileSync(planMemoFile, 'utf8'));
+      for (const [key, value] of Object.entries(raw || {})) {
+        if (value && typeof value === 'object') planMemoMap.set(key, value);
+      }
+    } catch (error) {
+      /* 首次运行时文件不存在，忽略 */
+    }
+    return planMemoMap;
+  };
+  const savePlanMemo = () => {
+    try {
+      const dir = path.dirname(planMemoFile);
+      fsSync.mkdirSync(dir, { recursive: true });
+      fsSync.writeFileSync(planMemoFile, JSON.stringify(Object.fromEntries(loadPlanMemo())), 'utf8');
+    } catch (error) {
+      console.warn('[zentao] 保存创建记录失败:', error && error.message ? error.message : error);
+    }
+  };
+  const planMemo = {
+    get: (key) => loadPlanMemo().get(key) || null,
+    set: (key, value) => {
+      loadPlanMemo().set(key, value);
+      savePlanMemo();
+    },
+  };
 
   const engine = createChatEngine({
     get llm() {
@@ -938,6 +1131,7 @@ export function apply(ctx, config = {}) {
       return result;
     },
     changeStatus: (body) => changeStatus(client, body, STATUS_OPTIONS),
+    planMemo,
     createTask: async (body) => {
       const result = await client.createTask(body);
       invalidate('items:');
@@ -965,7 +1159,10 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
+  // 一次会话内的创建结果备忘（token → 结果），用于中断重试时幂等返回
+const taskCreateMemo = new Map();
+
+const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
     new Promise((resolve, reject) => {
       const chunks = [];
       let size = 0;
@@ -1145,9 +1342,49 @@ export function apply(ctx, config = {}) {
         report: () => client.testReports(executionId),
       };
       const load = loaders[type];
-      const ttl = type === 'report' ? 5 * 60 * 1000 : type === 'story' || type === 'bug' ? 15000 : 20000;
-      const items = fresh ? await load() : await cached(`items:${type}:${executionId}`, ttl, load);
-      if (fresh) cache.set(`items:${type}:${executionId}`, { at: Date.now(), value: items });
+      // 最快路径：团队聚合缓存里已经有这个迭代的数据，直接切一刀返回，不再打禅道。
+      const fromAggregateCache = () => {
+        const perExecPrefix = { story: 'team-story-exec:', task: 'team-exec:', bug: 'team-bug-exec:' }[type];
+        if (perExecPrefix) {
+          const perExec = client.taskCache.get(perExecPrefix + executionId);
+          if (perExec && Array.isArray(perExec.value) && perExec.value.length) return perExec.value;
+        }
+        const allKey = type === 'story' ? 'team-stories-all' : type === 'bug' ? 'team-bugs-all' : '';
+        if (!allKey) return null;
+        const all = client.taskCache.get(allKey);
+        const rows = all && all.value && (type === 'story' ? all.value.stories : all.value.bugs);
+        if (!Array.isArray(rows) || !rows.length) return null;
+        const target = Number(executionId) || 0;
+        const hit = rows.filter((row) => {
+          if (!row) return false;
+          if (Number(row.executionId) === target) return true;
+          if (type !== 'story' || !Array.isArray(row.iterations)) return false;
+          return row.iterations.some((text) => String(text).includes('#' + target));
+        });
+        return hit.length ? hit : null;
+      };
+      if (!fresh) {
+        const cachedRows = fromAggregateCache();
+        if (cachedRows) return json(res, 200, { ok: true, cached: true, fromAggregate: true, items: cachedRows, type });
+      }
+      // 22.x 单请求 0.2–6 秒，这几种列表缓存长一点：默认 10 分钟，手动刷新走 fresh=1。
+      const ttl = 10 * 60 * 1000;
+      const key = `items:${type}:${executionId}`;
+      if (!fresh) {
+        const hit = cache.get(key);
+        if (hit) {
+          if (Date.now() - hit.at > 60 * 1000 && !itemsRefreshing.has(key)) {
+            itemsRefreshing.add(key);
+            Promise.resolve(load())
+              .then((value) => cache.set(key, { at: Date.now(), value }))
+              .catch(() => null)
+              .finally(() => itemsRefreshing.delete(key));
+          }
+          return json(res, 200, { ok: true, cached: true, items: hit.value, type });
+        }
+      }
+      const items = await load();
+      cache.set(key, { at: Date.now(), value: items });
       return json(res, 200, { ok: true, items, type });
     }
 
@@ -1202,13 +1439,18 @@ export function apply(ctx, config = {}) {
         const calendars = await listMacCalendars();
         return json(res, 200, { ok: true, calendars });
       } catch (error) {
-        return json(res, 200, { ok: false, error: error?.message || String(error) });
+        const reason = await client.upstreamReason().catch(() => '');
+        return json(res, 200, { ok: false, error: reason || error?.message || String(error) });
       }
     }
 
     if (method === 'POST' && path === 'caldav-test') {
       const body = JSON.parse((await readBody(req)) || '{}');
       const accountId = String((body && body.accountId) || '');
+      // 前端可能传未保存的账户（刚填完就点「测试」），直接用它测，不必先保存。
+      if (body && body.account && body.account.url) {
+        return json(res, 200, await testCaldavInline(body.account));
+      }
       const result = accountId ? await testCaldavAccount(accountId) : await testCaldav();
       return json(res, 200, result);
     }
@@ -1217,7 +1459,7 @@ export function apply(ctx, config = {}) {
       const fresh = url.searchParams.get('fresh') === '1';
       try {
         const data = fresh
-          ? await client.teamBugs()
+          ? await client.refreshTeamBugs()
           : await cached('team-bugs', 3 * 60 * 1000, () => client.teamBugs());
         if (fresh) cache.set('team-bugs', { at: Date.now(), value: data });
         return json(res, 200, Object.assign({ ok: true }, data));
@@ -1326,13 +1568,26 @@ export function apply(ctx, config = {}) {
 
     if (method === 'GET' && path === 'team-iterations') {
       const fresh = url.searchParams.get('fresh') === '1';
+      // quick=1：只回迭代名称/状态/日期（3 个请求），计数用缓存或留空，
+      // 前端先渲染骨架再拉完整数据。禅道单请求约 0.8–1s，4×N 的计数是首屏慢的主因。
+      const quick = url.searchParams.get('quick') === '1';
       try {
+        if (quick && !fresh) {
+          const quickKey = 'team-iterations-quick';
+          const hitQuick = cache.get(quickKey);
+          if (hitQuick && Date.now() - hitQuick.at < 60 * 1000) {
+            return json(res, 200, Object.assign({ ok: true, cached: true, quick: true }, hitQuick.value));
+          }
+          const data = await client.teamIterations({ counts: false });
+          setSafeCache(quickKey, data);
+          return json(res, 200, Object.assign({ ok: true, quick: true }, data));
+        }
         if (fresh) {
           // 强制刷新前先等在途的预热/后台刷新收尾，避免两轮聚合并发压禅道。
           if (iterationsRefreshing) await iterationsRefreshing;
           dropIterationCounts();
           const data = await client.teamIterations();
-          cache.set('team-iterations', { at: Date.now(), value: data });
+          setSafeCache('team-iterations', data);
           return json(res, 200, Object.assign({ ok: true }, data));
         }
         const hit = cache.get('team-iterations');
@@ -1346,7 +1601,8 @@ export function apply(ctx, config = {}) {
         if (!data) throw new Error('迭代统计读取失败，请稍后重试');
         return json(res, 200, Object.assign({ ok: true }, data));
       } catch (error) {
-        return json(res, 200, { ok: false, error: error?.message || String(error) });
+        const reason = await client.upstreamReason().catch(() => '');
+        return json(res, 200, { ok: false, error: reason || error?.message || String(error) });
       }
     }
 
@@ -1468,8 +1724,32 @@ export function apply(ctx, config = {}) {
     if (method === 'GET' && path === 'my-tasks') {
       try {
         const fresh = url.searchParams.get('fresh') === '1';
-        const tasks = fresh ? await client.myTasks() : await cached('my-tasks', 60000, () => client.myTasks());
-        if (fresh) cache.set('my-tasks', { at: Date.now(), value: tasks });
+        // 日历/仪表盘都靠这份数据；强制刷新串行化，避免连点刷新把禅道压垮。
+        const refreshMyTasks = () => {
+          if (!myTasksRefreshing) {
+            myTasksRefreshing = client
+              .myTasks(true)
+              .then((value) => {
+                cache.set('my-tasks', { at: Date.now(), value });
+                return value;
+              })
+              .finally(() => {
+                myTasksRefreshing = null;
+              });
+          }
+          return myTasksRefreshing;
+        };
+        if (fresh) {
+          const tasks = await refreshMyTasks();
+          return json(res, 200, { ok: true, tasks });
+        }
+        const hit = cache.get('my-tasks');
+        if (hit) {
+          // 过期就后台刷新，先把旧数据秒回，日历不再等统计。
+          if (Date.now() - hit.at > MY_TASKS_TTL) refreshMyTasks().catch(() => {});
+          return json(res, 200, { ok: true, tasks: hit.value, cached: true });
+        }
+        const tasks = await refreshMyTasks();
         return json(res, 200, { ok: true, tasks });
       } catch (error) {
         return json(res, 200, { ok: false, error: error?.message || String(error) });
@@ -1498,8 +1778,25 @@ export function apply(ctx, config = {}) {
 
     if (method === 'POST' && path === 'task-create') {
       const body = JSON.parse((await readBody(req)) || '{}');
+      // 一句话添加待办会带 clientToken：请求被中断后重试时直接返回上一次的结果，
+      // 避免「其实已经建好了但前端超时」导致重复创建。
+      const token = String(body.clientToken || '').slice(0, 80);
+      if (token && taskCreateMemo.has(token)) {
+        const hit = taskCreateMemo.get(token);
+        if (Date.now() - hit.at < 10 * 60 * 1000) {
+          return json(res, 200, { ok: true, result: hit.result, replayed: true });
+        }
+        taskCreateMemo.delete(token);
+      }
       try {
         const result = await client.createTask(body);
+        if (token && result && result.ok) taskCreateMemo.set(token, { at: Date.now(), result });
+        if (taskCreateMemo.size > 200) {
+          const now = Date.now();
+          for (const [key, value] of taskCreateMemo) {
+            if (now - value.at > 10 * 60 * 1000) taskCreateMemo.delete(key);
+          }
+        }
         invalidate('dashboard');
         invalidate('my-tasks');
         invalidate('items:');
@@ -1591,14 +1888,21 @@ export function apply(ctx, config = {}) {
           }
           const accounts = incoming
             .map((item, index) => {
-              const id = String((item && item.id) || 'acct-' + (index + 1));
-              const previous = byId.get(id) || {};
+              const url = String((item && item.url) || '').trim();
+              const user = String((item && item.user) || '').trim();
+              const id = String((item && item.id) || '');
+              // 没带 id 时，按 url+账号 找回原账户，保证密码不会因为 id 变化被清掉。
+              const previous =
+                byId.get(id) ||
+                existing.find((one) => one.url === url && one.user === user) ||
+                {};
+              const accountId = id || previous.id || 'acct-' + (index + 1);
               const password = item && item.password ? String(item.password) : String(previous.password || '');
               return {
-                id,
+                id: accountId,
                 name: String((item && item.name) || '').trim() || 'CalDAV 账户 ' + (index + 1),
-                url: String((item && item.url) || '').trim(),
-                user: String((item && item.user) || '').trim(),
+                url,
+                user,
                 password,
               };
             })
@@ -1832,7 +2136,7 @@ export function apply(ctx, config = {}) {
       try {
         const result = await client.changeTaskStatus(Number(body.id), String(body.statusKey || ''));
         invalidate('items:');
-        invalidate('dashboard');
+        markStale('my-tasks', 'dashboard', 'team-tasks', 'team-iterations', 'team-brief');
         invalidateTeamTasks();
         return json(res, 200, { ok: true, result });
       } catch (error) {

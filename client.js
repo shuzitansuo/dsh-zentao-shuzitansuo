@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION = 'v0.2.28';
+    const PLUGIN_VERSION = 'v0.2.29';
     const HEADERS = { 'x-zentao-client': '1' };
     const LAYOUT_KEY = 'dsh-zentao-layout-v1';
     const LAYOUT_VERSION = 2;
@@ -92,6 +92,31 @@ window.__ModuleLoader__.load({
     };
     const decodeRowTitles = (rows, key) =>
       (rows || []).map((row) => (row && row[key] ? Object.assign({}, row, { [key]: decodeEntities(row[key]) }) : row));
+
+    // 创建类请求：被中断（AbortError / "This operation was aborted"）时用同一
+    // clientToken 重试一次——宿主按 token 记住结果，重试不会重复创建。
+    async function apiCreate(path, payload) {
+      const clientToken = 'ct-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+      const body = JSON.stringify(Object.assign({}, payload, { clientToken }));
+      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      let lastError = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          return await api(path, {
+            method: 'POST',
+            headers: Object.assign({}, HEADERS, { 'content-type': 'application/json' }),
+            body,
+          });
+        } catch (error) {
+          lastError = error;
+          const message = error && error.message ? error.message : String(error);
+          const retryable = /abort|aborted|超时|timeout|network|Failed to fetch/i.test(message);
+          if (!retryable || attempt === 1) break;
+          await sleep(600);
+        }
+      }
+      throw lastError || new Error('创建请求失败');
+    }
 
     async function api(path, options) {
       const res = await fetch(path, Object.assign({ headers: HEADERS }, options));
@@ -1611,9 +1636,28 @@ window.__ModuleLoader__.load({
       // 每次打开软件默认进入仪表盘；从今日待办提醒进入时直接落到「全员任务」。
       const initialReminder = todayTasksPending();
       const [view, setView] = useState(() => (initialReminder ? 'team' : loadDefaultView()));
-      const [teamTasks, setTeamTasks] = useState({ loading: false, error: '', tasks: [], members: [], executions: [], loaded: false });
-      const [teamStories, setTeamStories] = useState({ loading: false, error: '', stories: [], members: [], iterations: [], loaded: false });
-      const [teamBugs, setTeamBugs] = useState({ loading: false, error: '', bugs: [], loaded: false });
+      // 团队视图也用本地快照先画一帧，避免每次进页面都空等网络。
+      const readSnapshotState = (key, patch) => {
+        try {
+          const raw = localStorage.getItem(key);
+          const parsed = raw ? JSON.parse(raw) : null;
+          // 快照只用来「立刻有东西看」，loaded 一律置 false：进入视图时会再拉一次最新数据。
+          if (parsed && typeof parsed === 'object') return Object.assign({ loading: false, error: '' }, parsed, { loaded: false });
+        } catch (error) {
+          /* ignore */
+        }
+        return Object.assign({ loading: false, error: '' }, patch);
+      };
+      const writeSnapshotState = (key, value) => {
+        try {
+          localStorage.setItem(key, JSON.stringify(value));
+        } catch (error) {
+          /* ignore */
+        }
+      };
+      const [teamTasks, setTeamTasks] = useState(() => readSnapshotState('dsh-zentao-team-tasks-v1', { tasks: [], members: [], executions: [], loaded: false }));
+      const [teamStories, setTeamStories] = useState(() => readSnapshotState('dsh-zentao-team-stories-v1', { stories: [], members: [], iterations: [], loaded: false }));
+      const [teamBugs, setTeamBugs] = useState(() => readSnapshotState('dsh-zentao-team-bugs-v1', { bugs: [], loaded: false }));
       const [bugFilters, setBugFilters] = useState({ status: '', member: '', execution: '', resolvedFrom: '', resolvedTo: '', q: '' });
       const [bugSort, setBugSort] = useState({ key: 'status', dir: 1 });
       const [bugPage, setBugPage] = useState(1);
@@ -1626,7 +1670,7 @@ window.__ModuleLoader__.load({
       const [reqSelected, setReqSelected] = useState([]);
       const [reqBulkBusy, setReqBulkBusy] = useState(false);
       const [reqCell, setReqCell] = useState(null);
-      const [teamIterations, setTeamIterations] = useState({ loading: false, error: '', iterations: [], loaded: false });
+      const [teamIterations, setTeamIterations] = useState(() => readSnapshotState('dsh-zentao-team-iterations-v1', { iterations: [], loaded: false }));
       const [iterFilters, setIterFilters] = useState({ project: '', status: '', delayed: '', q: '' });
       const [iterPage, setIterPage] = useState(1);
       const [iterPageSize, setIterPageSize] = useState(20);
@@ -1759,6 +1803,7 @@ window.__ModuleLoader__.load({
       const taskTitleMatchTimerRef = useRef(null);
       const taskMatchedExecRef = useRef('');
       const iterBusyRef = useRef(false);
+      const iterFastAtRef = useRef(0);
       const iterSeqRef = useRef(0);
       const teamFreshAtRef = useRef(0);
       const [teamColWidths, setTeamColWidths] = useState(() => {
@@ -2118,7 +2163,23 @@ window.__ModuleLoader__.load({
         const now = new Date();
         return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
       });
-      const [myTasks, setMyTasks] = useState({ loading: false, error: '', tasks: [] });
+      // 日历/仪表盘打开时先用上一次的快照秒渲染，网络结果随后覆盖。
+      const [myTasks, setMyTasks] = useState(() => {
+
+        try {
+          const raw = localStorage.getItem('dsh-zentao-my-tasks-v1');
+          const parsed = raw ? JSON.parse(raw) : null;
+          if (parsed && Array.isArray(parsed.tasks)) return { loading: false, error: '', tasks: parsed.tasks };
+        } catch (error) {
+          /* 快照损坏就忽略 */
+        }
+        return { loading: false, error: '', tasks: [] };
+      });
+
+      const myTasksRef = useRef(myTasks);
+      useEffect(() => {
+        myTasksRef.current = myTasks;
+      }, [myTasks]);
 
       // Give every task on a day a stable default start time once. Without this,
       // dragging/resizing one block would shift every later auto-arranged block.
@@ -2988,16 +3049,37 @@ window.__ModuleLoader__.load({
         }
       }, []);
 
-      const loadItems = useCallback(async (executionId, fresh = false) => {
+      // 只先拉「当前 tab」那一种，其余四种在后台补齐：
+      // 22.x 单个接口 0.2–1s，原来一次并发 5 个再等全部完成，首屏自然慢。
+      const loadItems = useCallback(async (executionId, fresh = false, focusType = '') => {
         if (!executionId) {
           setItems({ story: [], bug: [], task: [], testtask: [], report: [] });
           return;
         }
+        const types = ['story', 'bug', 'task', 'testtask', 'report'];
+        const focus = types.includes(focusType) ? focusType : '';
+        const suffix = '&executionId=' + executionId + (fresh ? '&fresh=1' : '');
         setLoading(true);
         setListError('');
-        const suffix = '&executionId=' + executionId + (fresh ? '&fresh=1' : '');
         try {
-          const types = ['story', 'bug', 'task', 'testtask', 'report'];
+          if (focus) {
+            const first = await api('/zentao/api/items?type=' + focus + suffix);
+            const focusRows = (first && first.items) || [];
+            setItems((prev) => Object.assign({}, prev, { [focus]: focusRows }));
+            setLoading(false);
+            const rest = types.filter((type) => type !== focus);
+            Promise.all(rest.map((type) => api('/zentao/api/items?type=' + type + suffix).catch(() => null)))
+              .then((results) => {
+                const patch = {};
+                rest.forEach((type, index) => {
+                  const rows = results[index] && results[index].items;
+                  if (Array.isArray(rows)) patch[type] = rows;
+                });
+                if (Object.keys(patch).length) setItems((prev) => Object.assign({}, prev, patch));
+              })
+              .catch(() => null);
+            return;
+          }
           const res = await Promise.all(types.map((type) => api('/zentao/api/items?type=' + type + suffix)));
           const next = { story: [], bug: [], task: [], testtask: [], report: [] };
           types.forEach((type, index) => {
@@ -3011,6 +3093,21 @@ window.__ModuleLoader__.load({
         }
       }, []);
 
+      // 切 tab 时如果这一种还没拉过，就单独补拉（不再整批重取）。
+      const itemsExecRef = useRef(0);
+      const itemsLoadedRef = useRef({});
+      useEffect(() => {
+        const execId = Number(selection.executionId) || 0;
+        if (!execId) return;
+        if (itemsExecRef.current !== execId) {
+          itemsExecRef.current = execId;
+          itemsLoadedRef.current = {};
+        }
+        if (itemsLoadedRef.current[tab]) return;
+        itemsLoadedRef.current[tab] = true;
+        loadItems(execId, false, tab);
+      }, [tab, selection.executionId, loadItems]);
+
       const loadDashboard = useCallback(async (fresh = false) => {
         if (dashboardBusyRef.current) return;
         if (fresh && Date.now() - dashboardFreshAtRef.current < 3000) return;
@@ -3018,7 +3115,7 @@ window.__ModuleLoader__.load({
         const seq = ++dashboardSeqRef.current;
         dashboardBusyRef.current = true;
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 15000);
+        const timer = setTimeout(() => controller.abort(), 45000);
         setDashboard((prev) => Object.assign({}, prev, { loading: true, error: '' }));
         try {
           const res = await api('/zentao/api/dashboard' + (fresh ? '?fresh=1' : '') + (fresh ? '' : '?t=' + Date.now()), {
@@ -3139,7 +3236,21 @@ window.__ModuleLoader__.load({
           // 时间戳同时绕过浏览器 HTTP 缓存；fresh=1 让宿主跳过 60 秒缓存
           const res = await api('/zentao/api/my-tasks?fresh=' + (fresh ? '1' : '0') + '&t=' + Date.now());
           if (!res || !res.ok) throw new Error((res && res.error) || '读取我的任务失败');
-          setMyTasks({ loading: false, error: '', tasks: decodeRowTitles(res.tasks || [], 'title') });
+          const tasks = decodeRowTitles(res.tasks || [], 'title').map((task) => {
+            const override = taskOverridesRef.current.get(String(task.id));
+            if (!override) return task;
+            if (override.until < Date.now()) {
+              taskOverridesRef.current.delete(String(task.id));
+              return task;
+            }
+            return Object.assign({}, task, override.patch);
+          });
+          setMyTasks({ loading: false, error: '', tasks });
+          try {
+            localStorage.setItem('dsh-zentao-my-tasks-v1', JSON.stringify({ at: Date.now(), tasks }));
+          } catch (error) {
+            /* 配额满就跳过快照 */
+          }
         } catch (error) {
           setMyTasks((prev) => Object.assign({}, prev, { loading: false, error: error.message }));
         }
@@ -3371,7 +3482,7 @@ window.__ModuleLoader__.load({
           await refreshModels();
           loadTree();
           if (selection.projectId) loadExecs(selection.projectId);
-          if (selection.executionId) loadItems(selection.executionId);
+          if (selection.executionId) loadItems(selection.executionId, false, tab);
           loadDashboard(true);
           loadMyTasks(true);
         } catch (error) {
@@ -3399,7 +3510,7 @@ window.__ModuleLoader__.load({
         }
       };
 
-      const runCaldavAccountTest = async (accountId) => {
+      const runCaldavAccountTest = async (account, accountId) => {
         if (caldavBusy) return;
         setCaldavBusy('test');
         setCaldavMessage(null);
@@ -3407,7 +3518,8 @@ window.__ModuleLoader__.load({
           const res = await api('/zentao/api/caldav-test', {
             method: 'POST',
             headers: Object.assign({}, HEADERS, { 'content-type': 'application/json' }),
-            body: JSON.stringify({ accountId }),
+            // 顺带把表单里的账户一起发过去：没保存也能测。
+            body: JSON.stringify({ accountId, account: account || null }),
           });
           if (!res || !res.ok) throw new Error((res && res.error) || '连接失败');
           setCaldavMessage({
@@ -3587,9 +3699,29 @@ window.__ModuleLoader__.load({
         if (!taskModal && dialog.open) dialog.close();
       }, [taskModal]);
 
+      const taskOverridesRef = useRef(new Map());
+      const patchLocalTask = (taskId, patch) => {
+        // 记录本地覆盖：服务端缓存可能还是旧值，60 秒内不覆盖回去。
+        taskOverridesRef.current.set(String(taskId), { patch, until: Date.now() + 60 * 1000 });
+        setMyTasks((prev) => {
+          const tasks = (prev.tasks || []).map((item) =>
+            String(item.id) === String(taskId) ? Object.assign({}, item, patch) : item,
+          );
+          // 同步写回本地快照：刷新页面后勾选状态也不会回退。
+          try {
+            localStorage.setItem('dsh-zentao-my-tasks-v1', JSON.stringify({ at: Date.now(), tasks }));
+          } catch (error) {
+            /* 配额满就跳过快照 */
+          }
+          return Object.assign({}, prev, { tasks });
+        });
+      };
+
       const completeTask = async (task) => {
         if (!task || task.done || completingTasks.includes(task.id)) return;
-        // 先请求禅道，成功返回后再更新界面（失败保持未完成）
+        // 乐观更新：先把界面标记成完成（日历/列表立刻变），再等禅道回执；
+        // 失败再回滚。原先要等接口 + 全量刷新，才有「点完好久不刷新」。
+        patchLocalTask(task.id, { done: true, status: 'done', statusText: '已完成' });
         setCompletingTasks((prev) => prev.concat([task.id]));
         try {
           const res = await api('/zentao/api/task-status', {
@@ -3598,20 +3730,13 @@ window.__ModuleLoader__.load({
             body: JSON.stringify({ id: task.id, statusKey: 'done' }),
           });
           if (!res || !res.ok) throw new Error((res && res.error) || '完成任务失败');
-          setMyTasks((prev) =>
-            Object.assign({}, prev, {
-              tasks: prev.tasks.map((item) =>
-                item.id === task.id ? Object.assign({}, item, { done: true, status: 'done', statusText: '已完成' }) : item,
-              ),
-            }),
-          );
-          loadMyTasks(true);
-          loadDashboard(true);
-          if (selection.executionId) loadItems(selection.executionId, true);
+          loadMyTasks(false);
+          loadDashboard(false);
+          if (selection.executionId) loadItems(selection.executionId, false, tab);
           if (dayTaskId && String(dayTaskId) === String(task.id)) refreshDayTaskDetail(task.id);
         } catch (error) {
+          patchLocalTask(task.id, { done: false, status: task.status || 'wait', statusText: task.statusText || '未开始' });
           setActionError(error.message);
-          loadMyTasks(true);
         } finally {
           setCompletingTasks((prev) => prev.filter((id) => id !== task.id));
         }
@@ -3653,6 +3778,7 @@ window.__ModuleLoader__.load({
       // 已完成的任务点前面的复选框 → 回到「进行中」
       const reopenTask = async (task) => {
         if (!task || completingTasks.includes(task.id)) return;
+        patchLocalTask(task.id, { done: false, status: 'doing', statusText: '进行中' });
         setCompletingTasks((prev) => prev.concat([task.id]));
         try {
           const res = await api('/zentao/api/task-status', {
@@ -3661,20 +3787,13 @@ window.__ModuleLoader__.load({
             body: JSON.stringify({ id: task.id, statusKey: 'doing' }),
           });
           if (!res || !res.ok) throw new Error((res && res.error) || '修改任务状态失败');
-          setMyTasks((prev) =>
-            Object.assign({}, prev, {
-              tasks: prev.tasks.map((item) =>
-                item.id === task.id ? Object.assign({}, item, { done: false, status: 'doing', statusText: '进行中' }) : item,
-              ),
-            }),
-          );
-          loadMyTasks(true);
-          loadDashboard(true);
-          if (selection.executionId) loadItems(selection.executionId, true);
+          loadMyTasks(false);
+          loadDashboard(false);
+          if (selection.executionId) loadItems(selection.executionId, false, tab);
           if (dayTaskId && String(dayTaskId) === String(task.id)) refreshDayTaskDetail(task.id);
         } catch (error) {
+          patchLocalTask(task.id, { done: true, status: 'done', statusText: '已完成' });
           setActionError(error.message);
-          loadMyTasks(true);
         } finally {
           setCompletingTasks((prev) => prev.filter((id) => id !== task.id));
         }
@@ -4461,7 +4580,7 @@ window.__ModuleLoader__.load({
           });
           if (!res || !res.ok) throw new Error((res && res.error) || '创建失败');
           setItemModal(null);
-          if (selection.executionId) loadItems(selection.executionId);
+          if (selection.executionId) loadItems(selection.executionId, false, tab);
           loadDashboard(true);
         } catch (error) {
           setItemModal((prev) => (prev ? Object.assign({}, prev, { submitting: false, error: error.message }) : prev));
@@ -5004,6 +5123,16 @@ window.__ModuleLoader__.load({
             pageCount: res.pageCount || 1,
             loaded: true,
           });
+          writeSnapshotState('dsh-zentao-team-tasks-v1', {
+            rows: decodeRowTitles(res.rows || [], 'title'),
+            cards: res.cards || [],
+            members: res.members || [],
+            executions: res.executions || [],
+            total: res.total || 0,
+            tabCounts: res.tabCounts || { open: 0, closed: 0 },
+            page: res.page || 1,
+            pageCount: res.pageCount || 1,
+          });
         } catch (error) {
           if (seq === teamSeqRef.current) {
             const message = error && error.name === 'AbortError' ? '加载超时，请检查禅道连接' : error.message;
@@ -5025,7 +5154,9 @@ window.__ModuleLoader__.load({
         try {
           const res = await api('/zentao/api/team-bugs' + (fresh ? '?fresh=1' : '?t=' + Date.now()));
           if (!res || !res.ok) throw new Error((res && res.error) || '读取 BUG 失败');
-          setTeamBugs({ loading: false, error: '', bugs: decodeRowTitles(res.bugs || [], 'title'), members: res.members || [], loaded: true });
+          const bugs = decodeRowTitles(res.bugs || [], 'title');
+          setTeamBugs({ loading: false, error: '', bugs, members: res.members || [], loaded: true });
+          writeSnapshotState('dsh-zentao-team-bugs-v1', { bugs, members: res.members || [] });
         } catch (error) {
           setTeamBugs((prev) => Object.assign({}, prev, { loading: false, error: error.message }));
         }
@@ -5051,6 +5182,11 @@ window.__ModuleLoader__.load({
             iterations: (res.iterations || []).map((row) => (row && row.name ? Object.assign({}, row, { name: decodeEntities(row.name) }) : row)),
             loaded: true,
           });
+          writeSnapshotState('dsh-zentao-team-stories-v1', {
+            stories: decodeRowTitles(res.stories || [], 'title'),
+            members: res.members || [],
+            iterations: res.iterations || [],
+          });
           setReqPage(1);
           setReqSelected([]);
         } catch (error) {
@@ -5064,19 +5200,23 @@ window.__ModuleLoader__.load({
         }
       };
 
-      const loadTeamIterations = async (fresh = false) => {
+      const loadTeamIterations = async (fresh = false, options = {}) => {
         if (iterBusyRef.current) return;
+        const quick = options.quick === true;
         const seq = ++iterSeqRef.current;
         iterBusyRef.current = true;
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 30000);
-        setTeamIterations((prev) => Object.assign({}, prev, { loading: true, error: '' }));
+        const timer = setTimeout(() => controller.abort(), quick ? 15000 : 30000);
+        // 快速模式不显示 loading 遮罩：数据来自 3 个请求，几百毫秒就回
+        if (!quick) setTeamIterations((prev) => Object.assign({}, prev, { loading: true, error: '' }));
         try {
-          const suffix = fresh ? '?fresh=1' : '?t=' + Date.now();
+          const suffix = quick ? '?quick=1' : fresh ? '?fresh=1' : '?t=' + Date.now();
           const res = await api('/zentao/api/team-iterations' + suffix, { signal: controller.signal });
           if (seq !== iterSeqRef.current) return;
           if (!res || !res.ok) throw new Error((res && res.error) || '读取迭代失败');
-          setTeamIterations({ loading: false, error: '', iterations: (res.iterations || []).map((row) => (row && row.name ? Object.assign({}, row, { name: decodeEntities(row.name) }) : row)), loaded: true });
+          const iterations = (res.iterations || []).map((row) => (row && row.name ? Object.assign({}, row, { name: decodeEntities(row.name) }) : row));
+          setTeamIterations({ loading: false, error: '', iterations, loaded: true });
+          if (!quick) writeSnapshotState('dsh-zentao-team-iterations-v1', { iterations });
           setIterPage(1);
           setIterSelected([]);
         } catch (error) {
@@ -5088,6 +5228,19 @@ window.__ModuleLoader__.load({
           clearTimeout(timer);
           if (seq === iterSeqRef.current) iterBusyRef.current = false;
         }
+      };
+
+      // 两段式加载：quick=1 只拉迭代基本信息（约 0.3–1s），渲染后再补计数，
+      // 避免 4×N 个计数请求把首屏拖到 20s+。
+      const loadTeamIterationsFast = async () => {
+        // 视图 effect 与 switchView 可能同时触发，1 秒内只跑一次
+        const now = Date.now();
+        if (now - (iterFastAtRef.current || 0) < 1000) return;
+        iterFastAtRef.current = now;
+        await loadTeamIterations(false, { quick: true });
+        setTimeout(() => {
+          loadTeamIterations(false).catch(() => null);
+        }, 400);
       };
 
       const toggleTeamSelect = (id, checked) =>
@@ -5269,8 +5422,8 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (view === 'team' && !teamTasks.loaded && !teamTasks.loading) loadTeamTasks(false);
         if (view === 'stories' && !teamStories.loaded && !teamStories.loading && !teamStories.error) loadTeamStories(false);
-        if (view === 'bugs' && !teamBugs.loaded && !teamBugs.loading && !teamBugs.error) loadTeamBugs(true);
-        if (view === 'iterations' && !teamIterations.loaded && !teamIterations.loading && !teamIterations.error) loadTeamIterations(false);
+        if (view === 'bugs' && !teamBugs.loaded && !teamBugs.loading && !teamBugs.error) loadTeamBugs(false);
+        if (view === 'iterations' && !teamIterations.loaded && !teamIterations.loading && !teamIterations.error) loadTeamIterationsFast();
       }, [view, teamTasks.loaded, teamTasks.loading, loadTeamTasks, teamStories.loaded, teamStories.loading, teamStories.error, loadTeamStories, teamIterations.loaded, teamIterations.loading, teamIterations.error, loadTeamIterations]);
 
       useEffect(() => {
@@ -5303,9 +5456,10 @@ window.__ModuleLoader__.load({
           loadDashboard(true);
           loadMyTasks(true);
         }
-        if (next === 'calendar') loadMyTasks(true);
+        // 进日历先用缓存秒开（宿主会在后台补新数据），手动刷新按钮才强制。
+        if (next === 'calendar') loadMyTasks(false);
 
-        if (next === 'iterations') loadTeamIterations(false);
+        if (next === 'iterations') loadTeamIterationsFast();
         // 需求列表走服务端缓存（stale-while-revalidate），进视图先秒开，需要新数据用刷新按钮
         if (next === 'stories' && !teamStories.loaded) loadTeamStories(false);
         if (next === 'bugs') loadTeamBugs(true);
@@ -6108,9 +6262,11 @@ window.__ModuleLoader__.load({
         ? ACTIVE_COLUMNS
         : tab === 'story'
           ? (() => {
-              const index = orderedColumns.findIndex((column) => column.key === 'status');
-              if (index < 0) return orderedColumns.concat([storyStateColumn]);
-              return orderedColumns.slice(0, index).concat([storyStateColumn], orderedColumns.slice(index));
+              // 22.x 拿不到模块名（详情页全部 302），研发需求表不再显示「模块」列。
+              const storyColumns = orderedColumns.filter((column) => column.key !== 'module');
+              const index = storyColumns.findIndex((column) => column.key === 'status');
+              if (index < 0) return storyColumns.concat([storyStateColumn]);
+              return storyColumns.slice(0, index).concat([storyStateColumn], storyColumns.slice(index));
             })()
           : tab === 'bug'
             ? (() => {
@@ -7086,7 +7242,10 @@ window.__ModuleLoader__.load({
           if (view === 'bugs') {
             await loadTeamBugs(true);
           }
-          if (view === 'dashboard' || view === 'calendar') await loadMyTasks(true);
+          // 已有数据就先复用（切视图不重算），只有没数据时才去取；后台由 SWR 补新。
+          if (view === 'dashboard' || view === 'calendar') {
+            if (!myTasksRef.current.tasks.length) await loadMyTasks(false);
+          }
         } catch (error) {
           setCellEditor(null);
           setActionError(error.message);
@@ -7115,7 +7274,10 @@ window.__ModuleLoader__.load({
             teamFreshAtRef.current = 0;
             await loadTeamTasks(true, { tab: 'open', filters: teamFilters, sort: teamSort, page: teamPage, pageSize: teamPageSize });
           }
-          if (view === 'dashboard' || view === 'calendar') await loadMyTasks(true);
+          // 已有数据就先复用（切视图不重算），只有没数据时才去取；后台由 SWR 补新。
+          if (view === 'dashboard' || view === 'calendar') {
+            if (!myTasksRef.current.tasks.length) await loadMyTasks(false);
+          }
         } catch (error) {
           setCellEditor(null);
           setActionError(error.message);
@@ -7265,18 +7427,24 @@ window.__ModuleLoader__.load({
         const today = naturalTodayKey();
         let created = 0;
         let lastError = '';
+        const createdRows = [];
         const failed = [];
         try {
-          const iterationRes = await api('/zentao/api/iterations');
-          if (!iterationRes || !iterationRes.ok) {
-            throw new Error((iterationRes && iterationRes.error) || '读取迭代失败');
+          // 进日历页时已经预取过迭代列表，这里直接复用，否则每添加一次都要等一次网络。
+          let iterations = quickIterations;
+          if (!iterations.length) {
+            const iterationRes = await api('/zentao/api/iterations');
+            if (!iterationRes || !iterationRes.ok) {
+              throw new Error((iterationRes && iterationRes.error) || '读取迭代失败');
+            }
+            iterations = iterationRes.iterations || [];
           }
-          const iterations = iterationRes.iterations || [];
           setQuickIterations(iterations);
           // 每行按标题自动匹配最可能的迭代；匹配不到再落到「其他_001」
           const fallback = iterations.find((item) => String(item.name || '').trim() === '其他_001');
           const usedIterations = [];
-          for (const raw of raws) {
+          // 多行时并发 3 个创建请求（22.x 单请求 1–3 秒，串行会线性变慢）
+          const runOne = async (raw) => {
             try {
               const lineText = raw.replace(BATCH_LINE_PREFIX, '');
               const parsed = parseNaturalTask(lineText, today);
@@ -7298,26 +7466,22 @@ window.__ModuleLoader__.load({
               const target = matchIterationByTitle(title, iterations) || fallback;
               if (!target) throw new Error('未找到可用的迭代');
               const deadline = parsed.date || today;
-              const res = await api('/zentao/api/task-create', {
-                method: 'POST',
-                headers: Object.assign({}, HEADERS, { 'content-type': 'application/json' }),
-                body: JSON.stringify({
-                  title,
-                  description: '',
-                  assignedTo: me.account,
-                  priority: 3,
-                  deadline,
-                  estStarted: deadline,
-                  estimate:
-                    parsed.startTime != null && parsed.endTime != null
-                      ? Math.max(0.25, Math.round(((parsed.endTime - parsed.startTime) / 60) * 4) / 4)
-                      : parsed.startTime != null
-                        ? 0.5
-                        : 0,
-                  executionId: target.id,
-                  projectId: target.projectId,
-                  storyId: 0,
-                }),
+              const res = await apiCreate('/zentao/api/task-create', {
+                title,
+                description: '',
+                assignedTo: me.account,
+                priority: 3,
+                deadline,
+                estStarted: deadline,
+                estimate:
+                  parsed.startTime != null && parsed.endTime != null
+                    ? Math.max(0.25, Math.round(((parsed.endTime - parsed.startTime) / 60) * 4) / 4)
+                    : parsed.startTime != null
+                      ? 0.5
+                      : 0,
+                executionId: target.id,
+                projectId: target.projectId,
+                storyId: 0,
               });
               if (!res || !res.ok) throw new Error((res && res.error) || '创建任务失败');
               if (usedIterations.indexOf(target.name) < 0) usedIterations.push(target.name);
@@ -7331,14 +7495,59 @@ window.__ModuleLoader__.load({
                 setCalendarDayDurations((prev) => Object.assign({}, prev, { [String(item.id)]: span }));
               }
               created += 1;
+              createdRows.push({
+                id: item.id,
+                title,
+                status: 'wait',
+                statusText: '未开始',
+                deadline,
+                estStarted: deadline,
+                estimate:
+                  parsed.startTime != null && parsed.endTime != null
+                    ? Math.max(0.25, Math.round(((parsed.endTime - parsed.startTime) / 60) * 4) / 4)
+                    : parsed.startTime != null
+                      ? 0.5
+                      : 0,
+                assignedTo: me.realname || me.account,
+                assignedToAccount: me.account,
+                executionId: target.id,
+                executionName: target.name,
+                projectId: target.projectId,
+                projectName: target.projectName || '',
+              });
             } catch (error) {
               failed.push(raw);
-              lastError = error && error.message ? error.message : String(error);
+              const message = error && error.message ? error.message : String(error);
+              lastError = /abort|aborted|Failed to fetch|network error/i.test(message)
+                ? '请求被中断（服务端响应慢或连接被重置）'
+                : message;
             }
-          }
+          };
+          const workers = new Array(Math.min(3, raws.length)).fill(0);
+          const cursor = { index: 0 };
+          await Promise.all(workers.map(async () => {
+            while (cursor.index < raws.length) {
+              const raw = raws[cursor.index];
+              cursor.index += 1;
+              await runOne(raw);
+            }
+          }));
           if (created) {
-            await loadMyTasks(true);
-            loadDashboard(true);
+            // 先把新任务插到本地列表里（日历立刻能看到），再让宿主在后台刷新；
+            // 不再 await 全量刷新，否则添加待办要等几十秒。
+            if (createdRows.length) {
+              setMyTasks((prev) => {
+                const existing = new Set((prev.tasks || []).map((row) => String(row.id)));
+                const add = createdRows.filter((row) => !existing.has(String(row.id)));
+                return Object.assign({}, prev, { tasks: add.concat(prev.tasks || []) });
+              });
+            }
+            // 新任务已经乐观插入列表，界面至此就算完成；后台刷新延后 1.2 秒再做，
+            // 免得她一点「添加」就看到列表在转圈等网络。
+            setTimeout(() => {
+              loadMyTasks(false);
+              loadDashboard(false);
+            }, 1200);
           }
           if (failed.length) {
             setQuickAddText(failed.join('\n'));
@@ -11844,8 +12053,8 @@ window.__ModuleLoader__.load({
         const memberMap = new Map();
         const execMap = new Map();
         bugs.forEach((item) => {
-          const account = String(item.assignedToAccount || '');
-          if (!memberMap.has(account)) memberMap.set(account, item.assignedTo || '未指派');
+          const owner = bugOwner(item);
+          if (!memberMap.has(owner.account)) memberMap.set(owner.account, owner.name || '未指派');
           const execId = String(item.executionId || '');
           if (execId && !execMap.has(execId)) execMap.set(execId, item.executionLabel || execId);
         });
@@ -11855,14 +12064,21 @@ window.__ModuleLoader__.load({
         const executions = [...execMap.entries()]
           .map(([id, label]) => ({ id, label }))
           .sort((a, b) => String(a.label).localeCompare(String(b.label), 'zh-Hans-CN'));
+        // 禅道把关闭 BUG 的指派账号写成 closed/system，真实归属人是解决人
+        const bugOwner = (item) => {
+          const acc = String((item && item.assignedToAccount) || '');
+          if (acc && acc !== 'closed' && acc !== 'system') return { account: acc, name: item.assignedTo || acc };
+          const racc = String((item && item.resolvedByAccount) || '');
+          return { account: racc, name: (item && item.resolvedBy) || racc || '' };
+        };
         // 禅道「由谁解决」里的时间就是 resolvedDate，不要再掺 closedDate。
         const resolvedOf = (item) => String(item.resolvedDate || '');
         const needle = String(bugFilters.q || '').trim().toLowerCase();
         const filtered = bugs.filter((item) => {
           if (bugFilters.status && String(item.status || '') !== bugFilters.status) return false;
           if (bugFilters.member === '__none__') {
-            if (String(item.assignedToAccount || '')) return false;
-          } else if (bugFilters.member && String(item.assignedToAccount || '') !== bugFilters.member) return false;
+            if (bugOwner(item).account) return false;
+          } else if (bugFilters.member && bugOwner(item).account !== bugFilters.member) return false;
           if (bugFilters.execution && String(item.executionId || '') !== bugFilters.execution) return false;
           if (bugFilters.resolvedFrom || bugFilters.resolvedTo) {
             const day = resolvedOf(item);
@@ -11876,8 +12092,10 @@ window.__ModuleLoader__.load({
         // 顶部卡片：按指派人汇总 激活 / 已解决 / 已关闭
         const bugCardMap = new Map();
         bugs.forEach((item) => {
-          const key = String(item.assignedToAccount || '');
-          const entry = bugCardMap.get(key) || { key, label: item.assignedTo || '未指派', active: 0, resolved: 0, closed: 0 };
+          // 关闭的 BUG 在禅道里指派账号是 closed/system，真实归属人是解决人
+          const owner = bugOwner(item);
+          const key = owner.account;
+          const entry = bugCardMap.get(key) || { key, label: owner.name || '未指派', active: 0, resolved: 0, closed: 0 };
           if (item.status === 'active') entry.active += 1;
           else if (item.status === 'resolved') entry.resolved += 1;
           else if (item.status === 'closed') entry.closed += 1;
@@ -13235,6 +13453,8 @@ window.__ModuleLoader__.load({
 
       // 迭代列表里的计数：有数才能点，点击在浏览器里打开禅道该迭代对应的列表页。
       const iterCountCell = (item, count, label, page) => {
+        // null = 计数还没算出来（快速模式），显示「—」而不是误导性的 0
+        if (count === null || count === undefined) return h('td', { className: 'zt-iter-col-count zt-muted' }, '—');
         const value = Number(count) || 0;
         if (!value) return h('td', { className: 'zt-iter-col-count' }, '0');
         return h(
@@ -14469,7 +14689,7 @@ window.__ModuleLoader__.load({
                                                     className: 'zt-btn zt-btn-ghost zt-btn-sm',
                                                     type: 'button',
                                                     disabled: Boolean(caldavBusy),
-                                                    onClick: () => runCaldavAccountTest(item.id),
+                                                    onClick: () => runCaldavAccountTest(item, item.id || item.url || item.user),
                                                   },
                                                   '测试',
                                                 ),
@@ -14918,13 +15138,6 @@ window.__ModuleLoader__.load({
                         title: '打开公司的 GitHub 主页',
                       },
                       'GitHub',
-                    ),
-                    h('span', { className: 'zt-settings-sep' }, '·'),
-                    h('span', { className: 'zt-settings-copy' }, '联系我：'),
-                    h(
-                      'a',
-                      { className: 'zt-settings-link', href: 'mailto:zhumeiling@daxiang.cloud' },
-                      'zhumeiling@daxiang.cloud',
                     ),
                   ),
                 ),
