@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION = 'v0.2.33';
+    const PLUGIN_VERSION = 'v0.2.34';
     const HEADERS = { 'x-zentao-client': '1' };
     const LAYOUT_KEY = 'dsh-zentao-layout-v1';
     const LAYOUT_VERSION = 2;
@@ -100,7 +100,7 @@ window.__ModuleLoader__.load({
       const body = JSON.stringify(Object.assign({}, payload, { clientToken }));
       const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       let lastError = null;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
           return await api(path, {
             method: 'POST',
@@ -110,9 +110,9 @@ window.__ModuleLoader__.load({
         } catch (error) {
           lastError = error;
           const message = error && error.message ? error.message : String(error);
-          const retryable = /abort|aborted|超时|timeout|network|Failed to fetch/i.test(message);
-          if (!retryable || attempt === 1) break;
-          await sleep(600);
+          const retryable = /abort|aborted|超时|timeout|network|Failed to fetch|503|502|504|no available server|服务不可用/i.test(message);
+          if (!retryable || attempt === 2) break;
+          await sleep(attempt === 0 ? 700 : 1600);
         }
       }
       throw lastError || new Error('创建请求失败');
@@ -4023,21 +4023,25 @@ window.__ModuleLoader__.load({
         if (!pending || pending.busy) return;
         setTaskDeleteConfirm(Object.assign({}, pending, { busy: true, error: '' }));
         try {
-          const result = await api('/zentao/api/task-delete', {
-            method: 'POST',
-            headers: Object.assign({}, HEADERS, { 'content-type': 'application/json' }),
-            body: JSON.stringify({ id: pending.task.id }),
-          });
+          const result = await apiCreate('/zentao/api/task-delete', { id: pending.task.id });
           if (!result || !result.ok) throw new Error((result && result.error) || '任务删除失败');
           setTaskDeleteConfirm(null);
           setActionError('已删除任务「' + (pending.task.title || '') + '」');
-          await loadMyTasks(true);
+          setMyTasks((prev) =>
+            prev ? Object.assign({}, prev, { tasks: (prev.tasks || []).filter((item) => String(item.id) !== String(pending.task.id)) }) : prev,
+          );
+          if (dayTaskId && String(dayTaskId) === String(pending.task.id)) setDayTaskId(null);
+          await loadMyTasks(false);
           if (view === 'team') {
             teamFreshAtRef.current = 0;
             await loadTeamTasks(true, { tab: teamTab, filters: teamFilters, sort: teamSort, page: teamPage, pageSize: teamPageSize });
           }
         } catch (error) {
-          setTaskDeleteConfirm(Object.assign({}, pending, { busy: false, error: error.message || '任务删除失败' }));
+          const raw = error && error.message ? error.message : '任务删除失败';
+          const message = /abort/i.test(raw)
+            ? '请求被中断（禅道响应慢或连接被重置），已自动重试仍失败；请再点一次「删除」'
+            : raw;
+          setTaskDeleteConfirm(Object.assign({}, pending, { busy: false, error: message }));
         }
       };
 
@@ -4336,10 +4340,7 @@ window.__ModuleLoader__.load({
         if (!dayDetail || !dayDetail.task) return;
         if (!window.confirm('删除子任务「' + (subtask.name || '') + '」？')) return;
         setDayDetail((prev) => (prev ? Object.assign({}, prev, { busy: 'subtask', subtaskError: '' }) : prev));
-        const res = await api('/zentao/api/subtask-delete', {
-          method: 'POST',
-          body: JSON.stringify({ id: subtask.id }),
-        }).catch((error) => ({ ok: false, error: error.message }));
+        const res = await apiCreate('/zentao/api/subtask-delete', { id: subtask.id }).catch((error) => ({ ok: false, error: error.message }));
         if (!res || !res.ok) {
           setDayDetail((prev) =>
             prev ? Object.assign({}, prev, { busy: '', subtaskError: (res && res.error) || '删除子任务失败' }) : prev,
@@ -5311,11 +5312,7 @@ window.__ModuleLoader__.load({
                     });
                   }
                   if (patch.delete) {
-                    await api('/zentao/api/task-delete', {
-                      method: 'POST',
-                      headers: Object.assign({}, HEADERS, { 'content-type': 'application/json' }),
-                      body: JSON.stringify({ id }),
-                    });
+                    await apiCreate('/zentao/api/task-delete', { id });
                   }
                   updated += 1;
                 } catch (error) {

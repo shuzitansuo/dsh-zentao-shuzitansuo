@@ -1,7 +1,7 @@
 {
-  "version": "0.2.33",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.33.zip",
-  "notes": "修复禅道临时故障时把空迭代写进缓存、导致项目视图迭代列表加载不出来。",
-  "sha256": "02c1cbc673562f7094631110a80f6e6c00f5987aa5e8d1d0c3074deac24ebbac",
-  "size": 854091
+  "version": "0.2.34",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.34.zip",
+  "notes": "删除任务/子任务/批量删除改为带重试通道，中断不再失败。",
+  "sha256": "a742a40b1ae3ca1d2d0d376bc617a92357d190cfa6d87b24c34ca15283bf44d0",
+  "size": 854378
 }
