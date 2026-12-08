@@ -871,6 +871,10 @@ export function apply(ctx, config = {}) {
       for (const [key, entry] of Object.entries(raw || {})) {
         if (!isSnapshotKey(key)) continue;
         if (!entry || typeof entry !== 'object') continue;
+        // 上次运行期间禅道不可用时可能把「空列表」写进了快照，这类条目直接丢弃，
+        // 否则重启后会一直显示空数据（迭代列表/项目树加载不出来就是它）。
+        if (Array.isArray(entry.value) && !entry.value.length) continue;
+        if (entry.value && typeof entry.value === 'object' && Array.isArray(entry.value.iterations) && !entry.value.iterations.length) continue;
         cache.set(key, { at: Number(entry.at) || 0, value: entry.value });
         loaded += 1;
       }

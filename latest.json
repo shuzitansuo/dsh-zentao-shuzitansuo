@@ -1,7 +1,7 @@
 {
-  "version": "0.2.32",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.32.zip",
-  "notes": "新建任务弹窗提速：指派人用缓存、需求懒加载、提交带中断重试与后台刷新。",
-  "sha256": "e7c93111bd0a576efa48643b772123ed0adb5a0dcf3c1e605a5a740dc88deb67",
-  "size": 853704
+  "version": "0.2.33",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.33.zip",
+  "notes": "修复禅道临时故障时把空迭代写进缓存、导致项目视图迭代列表加载不出来。",
+  "sha256": "02c1cbc673562f7094631110a80f6e6c00f5987aa5e8d1d0c3074deac24ebbac",
+  "size": 854091
 }
