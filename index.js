@@ -895,6 +895,20 @@ export function apply(ctx, config = {}) {
       /* 落盘失败不影响使用 */
     }
   };
+  // token 预热：禅道 token 20 分钟过期，过期后的第一次写操作要额外 4 秒重新换 token。
+  // 这里每 10 分钟续一次，保证「新建任务」这类写操作点击后只付真正的接口时间。
+  const tokenWarmTimer = setInterval(() => {
+    Promise.resolve()
+      .then(() => client.ensureApiToken && client.ensureApiToken())
+      .catch(() => null);
+  }, 10 * 60 * 1000);
+  setTimeout(() => {
+    Promise.resolve()
+      .then(() => client.ensureApiToken && client.ensureApiToken())
+      .catch(() => null);
+  }, 2000);
+  ctx.effect(() => () => clearInterval(tokenWarmTimer));
+
   const snapshotLoaded = loadCacheSnapshot();
   if (snapshotLoaded) logger?.info?.('zentao: 已从磁盘恢复 ' + snapshotLoaded + ' 份缓存快照');
   const snapshotTimer = setInterval(saveCacheSnapshot, 30 * 1000);

@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION = 'v0.2.34';
+    const PLUGIN_VERSION = 'v0.2.35';
     const HEADERS = { 'x-zentao-client': '1' };
     const LAYOUT_KEY = 'dsh-zentao-layout-v1';
     const LAYOUT_VERSION = 2;
@@ -4883,10 +4883,14 @@ window.__ModuleLoader__.load({
             setCalendarDayTimes((prev) => Object.assign({}, prev, { [String(created.id)]: taskModal.startTime }));
           }
           setTaskModal(null);
+          setActionError('已创建任务「' + title + '」');
           loadMyTasks(false);
-          loadDashboard(false);
-          if (view === 'team') loadTeamTasks(false);
-          if (selection.executionId === iteration.id) loadItems(selection.executionId, false);
+          // 团队视图/详情面板的重算放到 2.5 秒后，避免刚提交完就和后台刷新抢带宽（禅道单请求 1–3 秒）
+          setTimeout(() => {
+            loadDashboard(false);
+            if (view === 'team') loadTeamTasks(false);
+            if (selection.executionId === iteration.id) loadItems(selection.executionId, false);
+          }, 2500);
         } catch (error) {
           const raw = error && error.message ? error.message : String(error);
           const message = /abort/i.test(raw)

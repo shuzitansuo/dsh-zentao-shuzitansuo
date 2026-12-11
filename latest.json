@@ -1,7 +1,7 @@
 {
-  "version": "0.2.34",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.34.zip",
-  "notes": "删除任务/子任务/批量删除改为带重试通道，中断不再失败。",
-  "sha256": "a742a40b1ae3ca1d2d0d376bc617a92357d190cfa6d87b24c34ca15283bf44d0",
-  "size": 854378
+  "version": "0.2.35",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.35.zip",
+  "notes": "token 预热 + 提交后延迟重算，新建任务提交更快。",
+  "sha256": "36e7343a59e912ed54520f809948a71ebd2a63c141f0caa28c513d3d2e5b1d57",
+  "size": 854847
 }
