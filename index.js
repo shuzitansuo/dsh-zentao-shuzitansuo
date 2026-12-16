@@ -917,9 +917,29 @@ export function apply(ctx, config = {}) {
     saveCacheSnapshot();
   });
 
-  const invalidateTeamTasks = () => {
+  const invalidateTeamTasks = (executionId) => {
     invalidate('team-tasks');
-    for (const key of [...client.taskCache.keys()]) if (String(key).startsWith('team-exec:')) client.taskCache.delete(key);
+    const id = Number(executionId) || 0;
+    for (const key of [...client.taskCache.keys()]) {
+      const text = String(key);
+      if (id) {
+        // 指定迭代时只失效那一个迭代，避免一次写操作让下一轮聚合并发重拉所有迭代的任务。
+        if (text === 'team-exec:' + id || text === 'team-iter-exec:' + id) client.taskCache.delete(key);
+      } else if (text.startsWith('team-exec:')) {
+        client.taskCache.delete(key);
+      }
+    }
+  };
+  // 从任务聚合缓存里找出某任务所属迭代，让写操作只失效对应的那一个迭代缓存。
+  const teamExecIdOfTask = (taskId) => {
+    const id = Number(taskId) || 0;
+    if (!id) return 0;
+    for (const [key, entry] of client.taskCache.entries()) {
+      if (!String(key).startsWith('team-exec:')) continue;
+      const rows = entry && Array.isArray(entry.value) ? entry.value : [];
+      if (rows.some((row) => Number(row && row.id) === id)) return Number(String(key).slice('team-exec:'.length)) || 0;
+    }
+    return 0;
   };
 
   // 迭代统计要 4 个计数接口 × N 个迭代，是插件里最重的一次聚合。
@@ -928,6 +948,7 @@ export function apply(ctx, config = {}) {
   const ITERATIONS_STALE_MS = 6 * 60 * 60 * 1000;
   const ITERATIONS_FRESH_MS = 5 * 60 * 1000;
   let iterationsRefreshing = null;
+  let quickIterationsRefreshing = null;
   const refreshTeamIterations = () => {
     if (iterationsRefreshing) return iterationsRefreshing;
     iterationsRefreshing = Promise.resolve()
@@ -1538,7 +1559,8 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
       try {
         if (fresh) {
           if (tasksRefreshing) await tasksRefreshing;
-          dropTaskCounts();
+          // 不再 dropTaskCounts()：清空所有 team-exec 缓存会让这一轮聚合并发重拉全部迭代
+          // 的任务（实测 5 秒以上）。各迭代缓存有 3 分钟 TTL，写操作也会就地更新/定向失效。
           const data = await refreshTeamTasks();
           if (!data) throw new Error('任务列表读取失败，请稍后重试');
           return json(res, 200, Object.assign({ ok: true }, filterTeamTasks(data, query)));
@@ -1590,34 +1612,51 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
       // 前端先渲染骨架再拉完整数据。禅道单请求约 0.8–1s，4×N 的计数是首屏慢的主因。
       const quick = url.searchParams.get('quick') === '1';
       try {
+        // quick 本身也做并发合并：刷新页面时 quick 与非 fresh 可能同时打进来。
+        const loadQuick = () => {
+          if (quickIterationsRefreshing) return quickIterationsRefreshing;
+          quickIterationsRefreshing = Promise.resolve()
+            .then(() => client.teamIterations({ counts: false }))
+            .then((data) => setSafeCache('team-iterations-quick', data))
+            .finally(() => {
+              quickIterationsRefreshing = null;
+            });
+          return quickIterationsRefreshing;
+        };
+        const refreshPromise = () => refreshTeamIterations();
         if (quick && !fresh) {
           const quickKey = 'team-iterations-quick';
           const hitQuick = cache.get(quickKey);
           if (hitQuick && Date.now() - hitQuick.at < 60 * 1000) {
-            return json(res, 200, Object.assign({ ok: true, cached: true, quick: true }, hitQuick.value));
+            return json(res, 200, Object.assign({ ok: true, cached: true, quick: true, refreshing: Boolean(iterationsRefreshing) }, hitQuick.value));
           }
-          const data = await client.teamIterations({ counts: false });
+          const data = await loadQuick();
           setSafeCache(quickKey, data);
-          return json(res, 200, Object.assign({ ok: true, quick: true }, data));
+          return json(res, 200, Object.assign({ ok: true, quick: true, refreshing: Boolean(iterationsRefreshing) }, data));
         }
         if (fresh) {
-          // 强制刷新前先等在途的预热/后台刷新收尾，避免两轮聚合并发压禅道。
-          if (iterationsRefreshing) await iterationsRefreshing;
-          dropIterationCounts();
-          const data = await client.teamIterations();
-          setSafeCache('team-iterations', data);
-          return json(res, 200, Object.assign({ ok: true }, data));
+          // 手动刷新不再阻塞等 4×N 个计数（冷的时候要十几秒）：先回当前/快速数据，
+          // 完整聚合放后台，前端轮询 refreshing 标志取回新计数。
+          if (!iterationsRefreshing) dropIterationCounts();
+          refreshPromise();
+          const hitQuick = cache.get('team-iterations-quick');
+          if (hitQuick && hitQuick.value) {
+            return json(res, 200, Object.assign({ ok: true, cached: true, quick: true, refreshing: true }, hitQuick.value));
+          }
+          const data = await loadQuick();
+          return json(res, 200, Object.assign({ ok: true, quick: true, refreshing: true }, data));
         }
         const hit = cache.get('team-iterations');
-        if (hit && Date.now() - hit.at < ITERATIONS_STALE_MS) {
-          // 先回旧值（毫秒级返回），超过 freshness 窗口再后台刷新。
-          if (Date.now() - hit.at > ITERATIONS_FRESH_MS) refreshTeamIterations();
-          return json(res, 200, Object.assign({ ok: true, cached: true }, hit.value));
+        if (hit) {
+          // 先回旧值（毫秒级返回），超过 freshness 窗口再后台刷新；刷新期间带上 refreshing。
+          if (Date.now() - hit.at > ITERATIONS_FRESH_MS && !iterationsRefreshing) refreshPromise();
+          return json(res, 200, Object.assign({ ok: true, cached: true, refreshing: Boolean(iterationsRefreshing) }, hit.value));
         }
-        // 冷启动时若预热正在进行，直接搭上这趟在途请求，不再另起一轮聚合。
-        const data = await (iterationsRefreshing || refreshTeamIterations());
-        if (!data) throw new Error('迭代统计读取失败，请稍后重试');
-        return json(res, 200, Object.assign({ ok: true }, data));
+        // 冷启动且没有任何缓存：不要阻塞等十几秒的 4×N 聚合，先回快速数据让页面可用，
+        // 完整统计后台补；前端看到 refreshing 会轮询取回。
+        refreshPromise();
+        const data = await loadQuick();
+        return json(res, 200, Object.assign({ ok: true, quick: true, refreshing: true }, data));
       } catch (error) {
         const reason = await client.upstreamReason().catch(() => '');
         return json(res, 200, { ok: false, error: reason || error?.message || String(error) });
@@ -2119,7 +2158,7 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
         invalidate('items:');
         invalidate('dashboard');
         invalidate('my-tasks');
-        invalidateTeamTasks();
+        invalidateTeamTasks(teamExecIdOfTask(Number(body.id)));
         return json(res, 200, { ok: true, result });
       } catch (error) {
         return json(res, 200, { ok: false, error: error?.message || String(error) });
@@ -2167,8 +2206,12 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
       try {
         const result = await client.changeTaskStatus(Number(body.id), String(body.statusKey || ''));
         invalidate('items:');
-        markStale('my-tasks', 'dashboard', 'team-tasks', 'team-iterations', 'team-brief');
-        invalidateTeamTasks();
+        markStale('my-tasks', 'dashboard', 'team-iterations', 'team-brief');
+        // 任务行缓存已在 lib 里就地更新，这里只让聚合缓存失效并清掉该迭代的统计缓存，
+        // 不再清空所有 team-exec 缓存（那会让下一轮聚合重拉全部迭代的任务，实测 5 秒以上）。
+        invalidate('team-tasks');
+        const execId = Number(result && result.executionId) || 0;
+        if (execId) client.taskCache.delete('team-iter-exec:' + execId);
         return json(res, 200, { ok: true, result });
       } catch (error) {
         return json(res, 200, { ok: false, error: error?.message || String(error) });
@@ -2181,7 +2224,7 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
         const result = await client.renameTask(Number(body.id), String(body.name || ''));
         invalidate('items:');
         invalidate('dashboard');
-        invalidateTeamTasks();
+        invalidateTeamTasks(teamExecIdOfTask(Number(body.id)));
         return json(res, 200, { ok: true, result });
       } catch (error) {
         return json(res, 200, { ok: false, error: error?.message || String(error) });
@@ -2195,7 +2238,7 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
         client.clearAssignCache();
         invalidate('items:');
         invalidate('dashboard');
-        invalidateTeamTasks();
+        invalidateTeamTasks(teamExecIdOfTask(Number(body.id)));
         return json(res, 200, { ok: true, result });
       } catch (error) {
         return json(res, 200, { ok: false, error: error?.message || String(error) });
@@ -2209,7 +2252,7 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
         invalidate('items:');
         invalidate('dashboard');
         invalidate('my-tasks');
-        invalidateTeamTasks();
+        invalidateTeamTasks(teamExecIdOfTask(Number(body.id)));
         return json(res, 200, { ok: true, result });
       } catch (error) {
         return json(res, 200, { ok: false, error: error?.message || String(error) });
@@ -2325,7 +2368,7 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
         invalidate('items:');
         invalidate('dashboard');
         invalidate('my-tasks');
-        invalidateTeamTasks();
+        invalidateTeamTasks(teamExecIdOfTask(Number(body.id)));
         return json(res, 200, { ok: true, result });
       } catch (error) {
         return json(res, 200, { ok: false, error: error?.message || String(error) });

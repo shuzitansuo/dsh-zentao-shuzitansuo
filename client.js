@@ -1805,6 +1805,7 @@ window.__ModuleLoader__.load({
       const iterBusyRef = useRef(false);
       const iterFastAtRef = useRef(0);
       const iterSeqRef = useRef(0);
+      const iterPollRef = useRef(0);
       const teamFreshAtRef = useRef(0);
       const [teamColWidths, setTeamColWidths] = useState(() => {
         try {
@@ -5223,17 +5224,44 @@ window.__ModuleLoader__.load({
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), quick ? 15000 : 30000);
         // 快速模式不显示 loading 遮罩：数据来自 3 个请求，几百毫秒就回
-        if (!quick) setTeamIterations((prev) => Object.assign({}, prev, { loading: true, error: '' }));
+        if (!quick && !options.quiet) setTeamIterations((prev) => Object.assign({}, prev, { loading: true, error: '' }));
         try {
           const suffix = quick ? '?quick=1' : fresh ? '?fresh=1' : '?t=' + Date.now();
           const res = await api('/zentao/api/team-iterations' + suffix, { signal: controller.signal });
           if (seq !== iterSeqRef.current) return;
           if (!res || !res.ok) throw new Error((res && res.error) || '读取迭代失败');
-          const iterations = (res.iterations || []).map((row) => (row && row.name ? Object.assign({}, row, { name: decodeEntities(row.name) }) : row));
-          setTeamIterations({ loading: false, error: '', iterations, loaded: true });
-          if (!quick) writeSnapshotState('dsh-zentao-team-iterations-v1', { iterations });
+          const incoming = (res.iterations || []).map((row) => (row && row.name ? Object.assign({}, row, { name: decodeEntities(row.name) }) : row));
+          if (!quick) writeSnapshotState('dsh-zentao-team-iterations-v1', { iterations: incoming });
+          setTeamIterations((prev) => {
+            const oldById = new Map((prev.iterations || []).map((row) => [row.id, row]));
+            const merged = incoming.map((row) => {
+              if (!row) return row;
+              const old = oldById.get(row.id);
+              if (!old) return row;
+              const next = Object.assign({}, row);
+              // quick/后台刷新还没算出来的计数（null）沿用旧值，避免刷新时数字闪成「—」
+              for (const field of ['storyCount', 'bugCount', 'taskCount', 'buildCount', 'testtaskCount', 'testreportCount']) {
+                if (next[field] === null || next[field] === undefined) {
+                  if (old[field] !== null && old[field] !== undefined) next[field] = old[field];
+                }
+              }
+              return next;
+            });
+            return { loading: false, error: '', iterations: merged, loaded: true };
+          });
           setIterPage(1);
           setIterSelected([]);
+          // 服务端还在后台算完整计数时，隔一会儿再取一次；取到后 refreshing 变 false 自动停
+          if (res.refreshing) {
+            if ((iterPollRef.current || 0) < 40) {
+              iterPollRef.current = (iterPollRef.current || 0) + 1;
+              setTimeout(() => {
+                if (!iterBusyRef.current) loadTeamIterations(false, { quiet: true }).catch(() => null);
+              }, 1500);
+            }
+          } else {
+            iterPollRef.current = 0;
+          }
         } catch (error) {
           if (seq === iterSeqRef.current) {
             const message = error && error.name === 'AbortError' ? '加载超时，请检查禅道连接' : error.message;
@@ -5254,7 +5282,7 @@ window.__ModuleLoader__.load({
         iterFastAtRef.current = now;
         await loadTeamIterations(false, { quick: true });
         setTimeout(() => {
-          loadTeamIterations(false).catch(() => null);
+          loadTeamIterations(false, { quiet: true }).catch(() => null);
         }, 400);
       };
 
@@ -6181,7 +6209,7 @@ window.__ModuleLoader__.load({
           label: tab === 'bug' ? '方案' : '阶段',
           className: 'zt-col-state',
           type: 'text',
-          value: (i) => (i.type === 'story' ? i.stage || i.statusText : i.type === 'bug' ? i.resolution : i.statusText) || '',
+          value: (i) => (i.type === 'story' ? i.stageText || i.stage || i.statusText : i.type === 'bug' ? i.resolution : i.statusText) || '',
         },
         // BUG-only 状态 column: actual ZenTao BUG status, before 方案.
         {
@@ -6289,7 +6317,7 @@ window.__ModuleLoader__.load({
 
       const statusLabel = (item) =>
         (item.type === 'story'
-          ? item.stage || item.statusText
+          ? item.stageText || item.stage || item.statusText
           : item.type === 'task' || item.type === 'testtask'
             ? item.statusText
             : item.resolution || '—') || '—';
@@ -7245,10 +7273,32 @@ window.__ModuleLoader__.load({
               }),
             );
           }
-          if (selection.executionId) await loadItems(selection.executionId, true);
-          if (view === 'team') {
-            teamFreshAtRef.current = 0;
-            await loadTeamTasks(true, { tab: 'open', filters: teamFilters, sort: teamSort, page: teamPage, pageSize: teamPageSize });
+          const fastTaskStatus = editor.field === 'status' && editor.item.type === 'task';
+          if (fastTaskStatus) {
+            // 任务状态先在本地生效，界面立刻变；整表刷新放到后台静默对齐。
+            const nextStatus = String(option.value || '');
+            const nextText = String(option.label || nextStatus || '');
+            const patchRow = (row) =>
+              String(row.id) === String(editor.item.id)
+                ? Object.assign({}, row, {
+                    status: nextStatus,
+                    statusText: nextText,
+                    done: nextStatus === 'done' || nextStatus === 'closed',
+                  })
+                : row;
+            setItems((prev) => Object.assign({}, prev, { task: (prev.task || []).map(patchRow) }));
+            setTeamTasks((prev) => Object.assign({}, prev, { rows: (prev.rows || []).map(patchRow) }));
+            if (selection.executionId) loadItems(selection.executionId, true, 'task').catch(() => {});
+            if (view === 'team') {
+              teamFreshAtRef.current = 0;
+              loadTeamTasks(true, { tab: 'open', filters: teamFilters, sort: teamSort, page: teamPage, pageSize: teamPageSize, force: true }).catch(() => {});
+            }
+          } else {
+            if (selection.executionId) await loadItems(selection.executionId, true);
+            if (view === 'team') {
+              teamFreshAtRef.current = 0;
+              await loadTeamTasks(true, { tab: 'open', filters: teamFilters, sort: teamSort, page: teamPage, pageSize: teamPageSize });
+            }
           }
           if (view === 'bugs') {
             await loadTeamBugs(true);
