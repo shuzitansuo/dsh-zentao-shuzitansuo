@@ -9,7 +9,11 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION = 'v0.2.36';
+    const PLUGIN_VERSION_FALLBACK = 'v0.2.36';
+    const normalizePluginVersion = (value) => {
+      const text = String(value || '').trim();
+      return text ? (text.startsWith('v') || text.startsWith('V') ? text : 'v' + text) : '';
+    };
     const HEADERS = { 'x-zentao-client': '1' };
     const LAYOUT_KEY = 'dsh-zentao-layout-v1';
     const LAYOUT_VERSION = 2;
@@ -2313,6 +2317,7 @@ window.__ModuleLoader__.load({
       const [docBusy, setDocBusy] = useState(false);
       const [pendingImages, setPendingImages] = useState([]);
       const [updateState, setUpdateState] = useState({ checking: false, text: '', tone: '', available: '', latest: '', current: '', notes: '', applying: false, ready: '' });
+      const [pluginVersion, setPluginVersion] = useState(PLUGIN_VERSION_FALLBACK);
       const updatePopRef = useRef(null);
       const updateBtnRef = useRef(null);
       const [modelInfo, setModelInfo] = useState({ models: [], current: '' });
@@ -3012,6 +3017,8 @@ window.__ModuleLoader__.load({
               account: String((data && data.account) || ''),
               realname: String((data && data.realname) || ''),
             });
+            const version = normalizePluginVersion(data && data.version);
+            if (version) setPluginVersion(version);
           })
           .catch(() => {
             if (alive) setChatMode('custom');
@@ -15374,7 +15381,7 @@ window.__ModuleLoader__.load({
                 className: 'zt-nav-mini' + (updateState.checking ? ' zt-spinning' : ''),
                 type: 'button',
                 ref: updateBtnRef,
-                title: '检查版本更新（当前 ' + PLUGIN_VERSION + '）',
+                title: '检查版本更新（当前 ' + pluginVersion + '）',
                 'aria-label': '检查版本更新',
                 disabled: updateState.checking,
                 onClick: checkForUpdates,
@@ -15382,7 +15389,7 @@ window.__ModuleLoader__.load({
               h(GlyphIcon, { name: 'refresh', size: 15 }),
               updateState.available ? h('span', { className: 'zt-update-dot', 'aria-hidden': true }) : null,
             ),
-            h('span', { className: 'zt-nav-version', title: '禅道 AI 工作台版本' }, PLUGIN_VERSION),
+            h('span', { className: 'zt-nav-version', title: '禅道 AI 工作台版本' }, pluginVersion),
             updateState.text
               ? h(
                   'div',
@@ -15697,7 +15704,7 @@ window.__ModuleLoader__.load({
                 h(
                   'div',
                   { className: 'zt-foot-left' },
-                  h('span', { className: 'zt-plugin-version', title: '禅道 AI 工作台版本' }, PLUGIN_VERSION),
+                  h('span', { className: 'zt-plugin-version', title: '禅道 AI 工作台版本' }, pluginVersion),
                   h(
                     'button',
                     {

@@ -2,6 +2,6 @@
   "version": "0.2.36",
   "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.36.zip",
   "notes": "迭代视图刷新秒开（计数后台补齐并自动刷新）；任务状态改动即时生效；修复右键改项目状态不刷新、需求阶段列不显示中文。",
-  "sha256": "fb82afe25aaededdea2759d7250c90c8b56dbd4fcf09d962cd3a9662f0f3c22b",
-  "size": 857791
+  "sha256": "380688239defc891e2a3732841a48b2b9d3a48e59e1dc29f21b0e8c9dd9481cd",
+  "size": 857941
 }

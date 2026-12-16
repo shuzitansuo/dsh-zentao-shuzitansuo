@@ -17,7 +17,7 @@ import { createAssignmentWatcher } from './lib/assignments.js';
 import { createUsageStore } from './lib/usage.js';
 import { createZenTaoApi } from './lib/zentao-api.js';
 import { parseDocument } from './lib/doc.js';
-import { checkForUpdate, applyUpdate, applyUpdateBuffer } from './lib/update.js';
+import { checkForUpdate, applyUpdate, applyUpdateBuffer, currentVersion } from './lib/update.js';
 import { createDeepSeekLlm } from './lib/deepseek.js';
 import { loadSettings, saveSettings, loadProjectEmojis, saveProjectEmojis } from './lib/settings.js';
 import { buildTeamTasksXlsx } from './lib/xlsx.js';
@@ -1317,7 +1317,7 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
       } catch (error) {
         /* keep the account fallback */
       }
-      return json(res, 200, { ok: true, chatMode, account: me.account, realname: me.realname, assignmentWatch: watchEnabled() });
+      return json(res, 200, { ok: true, version: await currentVersion(), chatMode, account: me.account, realname: me.realname, assignmentWatch: watchEnabled() });
     }
 
     if (method === 'GET' && path === 'assignments') {
