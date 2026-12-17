@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION_FALLBACK = 'v0.2.38';
+    const PLUGIN_VERSION_FALLBACK = 'v0.2.39';
     const normalizePluginVersion = (value) => {
       const text = String(value || '').trim();
       return text ? (text.startsWith('v') || text.startsWith('V') ? text : 'v' + text) : '';
@@ -1956,6 +1956,7 @@ window.__ModuleLoader__.load({
       const teamBusyRef = useRef(false);
       const teamPendingRef = useRef(null);
       const teamSeqRef = useRef(0);
+      const teamAbortRef = useRef(null);
       const bugSeqRef = useRef(0);
       const bugAbortRef = useRef(null);
       const reqBusyRef = useRef(false);
@@ -1967,6 +1968,7 @@ window.__ModuleLoader__.load({
       const iterFastAtRef = useRef(0);
       const iterSeqRef = useRef(0);
       const iterPollRef = useRef(0);
+      const iterAbortRef = useRef(null);
       const teamFreshAtRef = useRef(0);
       const dashScrollTimersRef = useRef(new Map());
       const [teamColWidths, setTeamColWidths] = useState(() => {
@@ -2857,6 +2859,8 @@ window.__ModuleLoader__.load({
       const [draggingCol, setDraggingCol] = useState('');
       const [dropHint, setDropHint] = useState({ key: '', side: '' });
       const [loading, setLoading] = useState(false);
+      const itemsLoadSeqRef = useRef(0);
+      const itemsAbortRef = useRef(null);
       const [listError, setListError] = useState('');
       const [contexts, setContexts] = useState([]);
       const [boot] = useState(makeChatBoot);
@@ -3435,24 +3439,38 @@ window.__ModuleLoader__.load({
       // 只先拉「当前 tab」那一种，其余四种在后台补齐：
       // 22.x 单个接口 0.2–1s，原来一次并发 5 个再等全部完成，首屏自然慢。
       const loadItems = useCallback(async (executionId, fresh = false, focusType = '') => {
+        if (itemsAbortRef.current) {
+          itemsAbortRef.current.abort();
+          itemsAbortRef.current = null;
+        }
         if (!executionId) {
+          itemsLoadSeqRef.current += 1;
           setItems({ story: [], bug: [], task: [], testtask: [], report: [] });
+          setLoading(false);
+          setListError('');
           return;
         }
+        const seq = ++itemsLoadSeqRef.current;
+        const controller = new AbortController();
+        itemsAbortRef.current = controller;
         const types = ['story', 'bug', 'task', 'testtask', 'report'];
         const focus = types.includes(focusType) ? focusType : '';
         const suffix = '&executionId=' + executionId + (fresh ? '&fresh=1' : '');
+        const isCurrent = () => seq === itemsLoadSeqRef.current;
+        const fetchType = (type) => api('/zentao/api/items?type=' + type + suffix, { signal: controller.signal });
         setLoading(true);
         setListError('');
         try {
           if (focus) {
-            const first = await api('/zentao/api/items?type=' + focus + suffix);
+            const first = await fetchType(focus);
+            if (!isCurrent()) return;
             const focusRows = (first && first.items) || [];
             setItems((prev) => Object.assign({}, prev, { [focus]: focusRows }));
             setLoading(false);
             const rest = types.filter((type) => type !== focus);
-            Promise.all(rest.map((type) => api('/zentao/api/items?type=' + type + suffix).catch(() => null)))
+            Promise.all(rest.map((type) => fetchType(type).catch(() => null)))
               .then((results) => {
+                if (!isCurrent()) return;
                 const patch = {};
                 rest.forEach((type, index) => {
                   const rows = results[index] && results[index].items;
@@ -3463,16 +3481,19 @@ window.__ModuleLoader__.load({
               .catch(() => null);
             return;
           }
-          const res = await Promise.all(types.map((type) => api('/zentao/api/items?type=' + type + suffix)));
+          const res = await Promise.all(types.map(fetchType));
+          if (!isCurrent()) return;
           const next = { story: [], bug: [], task: [], testtask: [], report: [] };
           types.forEach((type, index) => {
             next[type] = (res[index] && res[index].items) || [];
           });
           setItems(next);
         } catch (error) {
+          if (!isCurrent()) return;
           setListError(error.message);
         } finally {
-          setLoading(false);
+          if (itemsAbortRef.current === controller) itemsAbortRef.current = null;
+          if (isCurrent()) setLoading(false);
         }
       }, []);
 
@@ -5520,10 +5541,14 @@ window.__ModuleLoader__.load({
         const page = options.page !== undefined ? options.page : tab === 'closed' ? closedPage : teamPage;
         const pageSize = options.pageSize !== undefined ? options.pageSize : tab === 'closed' ? closedPageSize : teamPageSize;
         if (teamBusyRef.current) {
-          // Keep the latest requested filter/page instead of silently dropping it
-          // while the previous request is still in flight.
-          teamPendingRef.current = { fresh, options };
-          return;
+          if (!options.force) {
+            // Keep the latest requested filter/page instead of silently dropping it
+            // while the previous request is still in flight.
+            teamPendingRef.current = { fresh, options };
+            return;
+          }
+          if (teamAbortRef.current) teamAbortRef.current.abort();
+          teamPendingRef.current = null;
         }
         if (fresh && !options.force && Date.now() - teamFreshAtRef.current < 3000) return;
         if (fresh) teamFreshAtRef.current = Date.now();
@@ -5531,6 +5556,7 @@ window.__ModuleLoader__.load({
         teamBusyRef.current = true;
         setTeamSelected([]);
         const controller = new AbortController();
+        teamAbortRef.current = controller;
         const timer = setTimeout(() => controller.abort(), 20000);
         setTeamTasks((prev) => Object.assign({}, prev, { loading: true, error: '' }));
         try {
@@ -5586,6 +5612,7 @@ window.__ModuleLoader__.load({
           }
         } finally {
           clearTimeout(timer);
+          if (teamAbortRef.current === controller) teamAbortRef.current = null;
           if (seq === teamSeqRef.current) {
             teamBusyRef.current = false;
             const pending = teamPendingRef.current;
@@ -5661,11 +5688,14 @@ window.__ModuleLoader__.load({
       };
 
       const loadTeamIterations = async (fresh = false, options = {}) => {
-        if (iterBusyRef.current) return;
+        const force = options.force === true;
+        if (iterBusyRef.current && !force) return;
+        if (force && iterAbortRef.current) iterAbortRef.current.abort();
         const quick = options.quick === true;
         const seq = ++iterSeqRef.current;
         iterBusyRef.current = true;
         const controller = new AbortController();
+        iterAbortRef.current = controller;
         const timer = setTimeout(() => controller.abort(), quick ? 15000 : 30000);
         // 快速模式不显示 loading 遮罩：数据来自 3 个请求，几百毫秒就回
         if (!quick && !options.quiet) setTeamIterations((prev) => Object.assign({}, prev, { loading: true, error: '' }));
@@ -5713,6 +5743,7 @@ window.__ModuleLoader__.load({
           }
         } finally {
           clearTimeout(timer);
+          if (iterAbortRef.current === controller) iterAbortRef.current = null;
           if (seq === iterSeqRef.current) iterBusyRef.current = false;
         }
       };
@@ -11029,9 +11060,6 @@ window.__ModuleLoader__.load({
               b.count - a.count ||
               String(a.name || '').localeCompare(String(b.name || ''), 'zh-Hans-CN'),
           );
-        const totalDone = rows.reduce((sum, row) => sum + row.done, 0);
-        const totalClosed = rows.reduce((sum, row) => sum + row.closed, 0);
-        const total = totalDone + totalClosed;
         const medals = ['🥇', '🥈', '🥉'];
         const medalLabels = ['金牌', '银牌', '铜牌'];
         const now = new Date();
@@ -11109,6 +11137,16 @@ window.__ModuleLoader__.load({
                     h('span', { className: 'zt-rank-name' }, name),
                     h(
                       'span',
+                      {
+                        className: 'zt-rank-count',
+                        title: '已完成 ' + done + ' + 已关闭 ' + closed,
+                        'aria-label': '今日完成与关闭合计 ' + (done + closed) + ' 个',
+                      },
+                      String(done + closed),
+                      h('span', { className: 'zt-rank-count-unit' }, '个'),
+                    ),
+                    h(
+                      'span',
                       { className: 'zt-rank-metrics' },
                       h(
                         'button',
@@ -11139,19 +11177,6 @@ window.__ModuleLoader__.load({
                 }),
               )
             : h('div', { className: 'zt-rank-empty' }, teamBrief.loading ? '正在统计今日完成情况…' : '暂无团队成员'),
-          rows.length
-            ? h(
-                'div',
-                { className: 'zt-rank-total' },
-                h('span', { className: 'zt-rank-total-label' }, '合计'),
-                h(
-                  'span',
-                  { className: 'zt-rank-total-detail' },
-                  '已完成 ' + totalDone + ' · 已关闭 ' + totalClosed,
-                ),
-                h('strong', { className: 'zt-rank-total-value' }, total + ' 个'),
-              )
-            : null,
         );
       };
 
@@ -11863,7 +11888,6 @@ window.__ModuleLoader__.load({
                 className: 'zt-icon-btn' + (teamTasks.loading ? ' zt-spinning' : ''),
                 type: 'button',
                 title: '刷新',
-                disabled: teamTasks.loading,
                 onClick: () => loadTeamTasks(true, { force: true }),
               },
               h(GlyphIcon, { name: 'refresh', size: 16 }),
@@ -14467,8 +14491,7 @@ window.__ModuleLoader__.load({
                   className: 'zt-icon-btn' + (teamIterations.loading ? ' zt-spinning' : ''),
                   type: 'button',
                   title: '刷新迭代统计',
-                  disabled: teamIterations.loading,
-                  onClick: () => loadTeamIterations(true),
+                  onClick: () => loadTeamIterations(true, { force: true }),
                 },
                 h(GlyphIcon, { name: 'refresh', size: 16 }),
               ),
@@ -16715,10 +16738,14 @@ window.__ModuleLoader__.load({
                 'button',
                 {
                   className: 'zt-icon-btn' + (loading ? ' zt-spinning' : ''),
-                  title: loading ? '刷新中…' : selection.executionId ? '刷新需求 / BUG（跳过缓存）' : '请先在左侧选择一个迭代',
-                  'aria-label': '刷新需求 / BUG',
-                  disabled: !selection.executionId || loading,
-                  onClick: () => loadItems(selection.executionId, true),
+                  title: loading ? '刷新中…（可再次点击重新刷新）' : selection.executionId ? '刷新当前列表（跳过缓存）' : '请先在左侧选择一个迭代',
+                  'aria-label': '刷新当前列表',
+                  type: 'button',
+                  disabled: !selection.executionId,
+                  onClick: () => {
+                    if (!selection.executionId) return;
+                    loadItems(selection.executionId, true, tab);
+                  },
                 },
                 h(GlyphIcon, { name: 'refresh', size: 16 }),
               ),
@@ -18649,18 +18676,16 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-rank-row-3 .zt-rank-count{color:#b86e3a}
 .zt-rank-medal{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;font-size:18px;line-height:1}
 .zt-rank-num{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:var(--td-bg-color-secondarycontainer);color:var(--td-text-color-secondary);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
-.zt-rank-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:500;color:var(--td-text-color-primary)}
-.zt-rank-metrics{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.zt-rank-name{flex:0 0 64px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:500;color:var(--td-text-color-primary)}
+.zt-rank-count{flex:0 0 56px;min-width:0;display:inline-flex;align-items:baseline;justify-content:center;gap:2px;font-size:16px;font-weight:700;line-height:1;color:var(--td-brand-color);font-variant-numeric:tabular-nums}
+.zt-rank-count-unit{font-size:11px;font-weight:400;color:var(--td-text-color-secondary)}
+.zt-rank-metrics{flex:0 0 auto;margin-left:auto;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .zt-rank-metric{display:inline-flex;align-items:baseline;gap:3px;padding:3px 8px;border:1px solid var(--td-component-stroke);border-radius:999px;background:var(--td-bg-color-container);color:var(--td-text-color-secondary);font:inherit;line-height:1;cursor:pointer;transition:border-color .15s,background .15s,box-shadow .15s}
 .zt-rank-metric:hover{border-color:var(--td-brand-color);background:var(--td-bg-color-container-hover);box-shadow:0 1px 4px rgba(0,0,0,.06)}
 .zt-rank-metric:focus-visible{outline:2px solid var(--td-brand-color);outline-offset:2px}
 .zt-rank-metric-label{font-size:11px}
 .zt-rank-metric-value{font-size:15px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--td-brand-color)}
 .zt-rank-metric-closed .zt-rank-metric-value{color:var(--td-success-color)}
-.zt-rank-total{display:flex;align-items:center;gap:8px;padding:9px 12px;border:1px dashed var(--td-component-stroke);border-radius:11px;background:var(--td-bg-color-secondarycontainer);font-size:12px;color:var(--td-text-color-secondary)}
-.zt-rank-total-label{font-weight:600;color:var(--td-text-color-primary)}
-.zt-rank-total-detail{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.zt-rank-total-value{font-size:16px;line-height:1;color:var(--td-brand-color);font-variant-numeric:tabular-nums}
 .zt-rank-empty{padding:14px 4px;font-size:12px;color:var(--td-text-color-placeholder)}
 .zt-dash-widget-sized > .zt-mytask-card{overflow:auto;scrollbar-width:thin}
 .zt-dash-widget-sized > .zt-mytask-card .zt-mytask-list{max-height:none;min-height:0;flex:1 1 auto}

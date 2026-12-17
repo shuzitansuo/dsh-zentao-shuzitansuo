@@ -1037,10 +1037,10 @@ export function apply(ctx, config = {}) {
       if (text.startsWith('team-exec:') || text.startsWith('team-task:')) client.taskCache.delete(key);
     }
   };
-  const refreshTeamTasks = () => {
+  const refreshTeamTasks = (force = false) => {
     if (tasksRefreshing) return tasksRefreshing;
     tasksRefreshing = client
-      .teamTasks()
+      .teamTasks(force)
       .then((data) => {
         cache.set('team-tasks', { at: Date.now(), value: data });
         return data;
@@ -1667,7 +1667,7 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
           if (tasksRefreshing) await tasksRefreshing;
           // 不再 dropTaskCounts()：清空所有 team-exec 缓存会让这一轮聚合并发重拉全部迭代
           // 的任务（实测 5 秒以上）。各迭代缓存有 3 分钟 TTL，写操作也会就地更新/定向失效。
-          const data = await refreshTeamTasks();
+          const data = await refreshTeamTasks(true);
           if (!data) throw new Error('任务列表读取失败，请稍后重试');
           return json(res, 200, Object.assign({ ok: true }, filterTeamTasks(data, query)));
         }
