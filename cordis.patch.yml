@@ -23,3 +23,7 @@
         deepseekApiKey: ''
         deepseekBaseUrl: 'https://api.deepseek.com'
         deepseekModel: 'deepseek-chat'
+        # 悬浮窗对话会自动使用内置禅道工具、当前 DSH 已配置的 MCP 工具，以及本机禅道 CLI。
+        # 可选：自定义禅道 CLI / Python 路径（默认读取 ~/.workbuddy/skills/zentao/scripts/zt.py）
+        # zentaoCliPath: ''
+        # zentaoCliPython: ''

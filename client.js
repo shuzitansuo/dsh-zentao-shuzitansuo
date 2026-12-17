@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION_FALLBACK = 'v0.2.36';
+    const PLUGIN_VERSION_FALLBACK = 'v0.2.37';
     const normalizePluginVersion = (value) => {
       const text = String(value || '').trim();
       return text ? (text.startsWith('v') || text.startsWith('V') ? text : 'v' + text) : '';
@@ -480,13 +480,99 @@ window.__ModuleLoader__.load({
     const DASH_CARD_ORDER_KEY = 'dsh-zentao-dashboard-card-order-v1';
     const DASH_LIST_ORDER_KEY = 'dsh-zentao-dashboard-list-order-v1';
     const DASH_PANEL_ORDER_KEY = 'dsh-zentao-dashboard-panel-order-v1';
+    const DASH_WIDGET_ORDER_KEY = 'dsh-zentao-dashboard-widget-order-v1';
+    const DASH_WIDGET_HIDDEN_KEY = 'dsh-zentao-dashboard-hidden-widgets-v1';
+    const DASH_WIDGET_SIZE_KEY = 'dsh-zentao-dashboard-widget-sizes-v1';
+    const DASH_RANK_PLACED_KEY = 'dsh-zentao-dashboard-rank-below-bubble-v1';
+    const DASH_WIDGET_MIN_COLS = 2;
+    const DASH_WIDGET_MAX_COLS = 6;
+    const DASH_WIDGET_MIN_HEIGHT = 120;
+    const DASH_WIDGET_MAX_HEIGHT = 900;
     const DASH_CARD_DEFAULTS = ['story', 'bug', 'task'];
     const DASH_LIST_DEFAULTS = ['story', 'bug', 'task'];
     const DASH_PANEL_DEFAULTS = ['quickAdd', 'calendar'];
+    const DASH_WIDGET_DEFAULTS = [
+      'doneRank',
+      'myTasksToday',
+      'myTasksOverdue',
+      'briefMembers',
+      'briefIterations',
+      'burnBugs',
+      'workload',
+      'summaryBug',
+      'summaryTask',
+      'summaryStory',
+      'listBug',
+      'listTask',
+      'listStory',
+      'burnStories',
+      'burnTasks',
+    ];
+    const DASH_WIDGET_DEFAULT_HIDDEN = ['workload'];
+    const DASH_WIDGET_DEFAULT_SIZES = {
+      doneRank: { cols: 2, height: 402 },
+      myTasksToday: { cols: 2, height: 398 },
+      myTasksOverdue: { cols: 2, height: 394 },
+      briefIterations: { cols: 2, height: 237 },
+      briefMembers: { cols: 2, height: 238 },
+      listBug: { cols: 2, height: 258 },
+      burnTasks: { cols: 2, height: 233 },
+    };
+    const DASH_WIDGET_LABELS = {
+      myTasksToday: '今日任务',
+      myTasksOverdue: '延期任务',
+      briefIterations: '进行中迭代',
+      briefMembers: '团队成员',
+      workload: '团队投入时间',
+      burnBugs: '本周关闭 BUG 数量',
+      burnStories: '本周关闭研发需求数量',
+      burnTasks: '本周完成任务数量',
+      doneRank: '今日完成任务排行榜',
+      summaryStory: '研发需求统计',
+      summaryBug: 'BUG 统计',
+      summaryTask: '任务统计',
+      listStory: '本周待完成的研发需求',
+      listBug: '本周待完成的 BUG',
+      listTask: '本周待完成的任务',
+    };
+    const DASH_WIDGET_SPANS = {
+      myTasksToday: 2,
+      myTasksOverdue: 2,
+      briefIterations: 2,
+      briefMembers: 2,
+      workload: 6,
+      burnBugs: 2,
+      burnStories: 2,
+      burnTasks: 2,
+      doneRank: 2,
+      summaryStory: 2,
+      summaryBug: 2,
+      summaryTask: 2,
+      listStory: 2,
+      listBug: 2,
+      listTask: 2,
+    };
+    const clampDashCols = (value, fallback) => {
+      const number = Number(value);
+      const base = Number.isFinite(number) && number > 0 ? Math.round(number) : fallback;
+      return Math.min(DASH_WIDGET_MAX_COLS, Math.max(DASH_WIDGET_MIN_COLS, base));
+    };
+    const clampDashHeight = (value, fallback) => {
+      const number = Number(value);
+      const base = Number.isFinite(number) && number > 0 ? number : fallback;
+      return Math.min(DASH_WIDGET_MAX_HEIGHT, Math.max(DASH_WIDGET_MIN_HEIGHT, Math.round(base)));
+    };
     const normalizeDashOrder = (raw, defaults) => {
       const values = Array.isArray(raw) ? raw.filter((value) => defaults.includes(value)) : [];
       const unique = [...new Set(values)];
       return unique.concat(defaults.filter((value) => !unique.includes(value)));
+    };
+    const defaultDashWidgetSizes = () => {
+      const sizes = {};
+      for (const [key, value] of Object.entries(DASH_WIDGET_DEFAULT_SIZES)) {
+        sizes[key] = { cols: value.cols, height: value.height };
+      }
+      return sizes;
     };
     const DAY_START_MIN = 8 * 60;
     const DAY_END_MIN = 24 * 60;
@@ -1278,6 +1364,75 @@ window.__ModuleLoader__.load({
       return h('svg', { viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': true, style: { display: 'block' } }, children);
     }
 
+    // 列表筛选通用下拉：统一为可多选（空数组表示「全部」）。
+    function MultiFilterSelect(props) {
+      const value = Array.isArray(props.value) ? props.value.map(String) : [];
+      const options = Array.isArray(props.options) ? props.options : [];
+      const allLabel = props.allLabel || '全部';
+      const [open, setOpen] = useState(false);
+      const wrapRef = useRef(null);
+      useEffect(() => {
+        if (!open) return undefined;
+        const onDocMouseDown = (event) => {
+          if (wrapRef.current && !wrapRef.current.contains(event.target)) setOpen(false);
+        };
+        document.addEventListener('mousedown', onDocMouseDown);
+        return () => document.removeEventListener('mousedown', onDocMouseDown);
+      }, [open]);
+      const picked = options.filter((option) => value.includes(String(option.value)));
+      const summary = picked.length === 0 ? allLabel : picked.length === 1 ? picked[0].label : '已选 ' + picked.length + ' 项';
+      return h(
+        'div',
+        { className: 'zt-multi-select', ref: wrapRef },
+        h(
+          'button',
+          {
+            className: 'zt-team-input zt-team-select zt-multi-select-btn' + (props.className ? ' ' + props.className : ''),
+            type: 'button',
+            title: (props.title || allLabel) + '（可多选）',
+            'aria-expanded': open ? 'true' : 'false',
+            onClick: () => setOpen((prev) => !prev),
+          },
+          h('span', { className: 'zt-multi-select-value' }, summary),
+          h(GlyphIcon, { name: 'chevron-down', size: 12 }),
+        ),
+        open
+          ? h(
+              'div',
+              { className: 'zt-multi-select-menu', role: 'listbox', 'aria-multiselectable': 'true' },
+              h(
+                'label',
+                { className: 'zt-multi-select-item' },
+                h('input', {
+                  type: 'checkbox',
+                  checked: value.length === 0,
+                  onChange: () => props.onChange([]),
+                }),
+                h('span', null, allLabel),
+              ),
+              options.map((option) =>
+                h(
+                  'label',
+                  { key: String(option.value), className: 'zt-multi-select-item' },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: value.includes(String(option.value)),
+                    onChange: (event) => {
+                      const key = String(option.value);
+                      const next = event.target.checked
+                        ? value.concat(value.includes(key) ? [] : [key])
+                        : value.filter((item) => item !== key);
+                      props.onChange(next);
+                    },
+                  }),
+                  h('span', null, option.label),
+                ),
+              ),
+            )
+          : null,
+      );
+    }
+
     function StatusDot(props) {
       const map = { doing: 'success', wait: 'idle', suspended: 'warn', closed: 'idle', active: 'success', resolved: 'success' };
       return h('span', { className: 'zt-dot zt-dot-' + (map[props.status] || 'idle') });
@@ -1662,11 +1817,11 @@ window.__ModuleLoader__.load({
       const [teamTasks, setTeamTasks] = useState(() => readSnapshotState('dsh-zentao-team-tasks-v1', { tasks: [], members: [], executions: [], loaded: false }));
       const [teamStories, setTeamStories] = useState(() => readSnapshotState('dsh-zentao-team-stories-v1', { stories: [], members: [], iterations: [], loaded: false }));
       const [teamBugs, setTeamBugs] = useState(() => readSnapshotState('dsh-zentao-team-bugs-v1', { bugs: [], loaded: false }));
-      const [bugFilters, setBugFilters] = useState({ status: '', member: '', execution: '', resolvedFrom: '', resolvedTo: '', q: '' });
+      const [bugFilters, setBugFilters] = useState({ status: [], member: [], execution: [], resolvedFrom: '', resolvedTo: '', q: '' });
       const [bugSort, setBugSort] = useState({ key: 'status', dir: 1 });
       const [bugPage, setBugPage] = useState(1);
       const [bugPageSize, setBugPageSize] = useState(20);
-      const [reqFilters, setReqFilters] = useState({ execution: '', member: '', status: '', stage: '', q: '', closedFrom: '', closedTo: '' });
+      const [reqFilters, setReqFilters] = useState({ execution: [], member: [], status: [], stage: [], q: '', closedFrom: '', closedTo: '' });
       const [reqPage, setReqPage] = useState(1);
       const [reqPageSize, setReqPageSize] = useState(20);
       // 默认按状态排：已激活（active）在前，其余按 变更 > 研发中… 的固定优先级
@@ -1675,15 +1830,15 @@ window.__ModuleLoader__.load({
       const [reqBulkBusy, setReqBulkBusy] = useState(false);
       const [reqCell, setReqCell] = useState(null);
       const [teamIterations, setTeamIterations] = useState(() => readSnapshotState('dsh-zentao-team-iterations-v1', { iterations: [], loaded: false }));
-      const [iterFilters, setIterFilters] = useState({ project: '', status: '', delayed: '', q: '' });
+      const [iterFilters, setIterFilters] = useState({ project: [], status: [], delayed: [], q: '' });
       const [iterPage, setIterPage] = useState(1);
       const [iterPageSize, setIterPageSize] = useState(20);
       const [iterSort, setIterSort] = useState({ key: 'priority', dir: 1 });
       const [iterSelected, setIterSelected] = useState([]);
       const [teamFilters, setTeamFilters] = useState(() =>
         initialReminder
-          ? { member: '', execution: '', status: '__todo__', start: '', end: '', q: '' }
-          : { member: '', execution: '', status: '', start: '', end: '', q: '' },
+          ? { member: [], execution: [], status: ['__todo__'], start: '', end: '', q: '' }
+          : { member: [], execution: [], status: [], start: '', end: '', q: '' },
       );
       // 默认按「延期 → 未开始 → 进行中 → 已完成 → 已暂停 → 已取消」排，延期内部按天数从长到短
       const [teamSort, setTeamSort] = useState({ key: 'taskOrder', dir: 1 });
@@ -1718,9 +1873,9 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         const applyTodayTasks = (account) => {
           const next = {
-            member: account || '',
-            execution: '',
-            status: '__todo__',
+            member: account ? [account] : [],
+            execution: [],
+            status: ['__todo__'],
             start: '',
             end: '',
             q: '',
@@ -1747,9 +1902,9 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (!initialReminder && !todayTasksPending()) return;
         setTodayTasksPending(false);
-        const next = { member: me.account || '', execution: '', status: '__todo__', start: '', end: '', q: '' };
+        const next = { member: me.account ? [me.account] : [], execution: [], status: ['__todo__'], start: '', end: '', q: '' };
         const apply = (account) => {
-          const filters = Object.assign({}, next, { member: account || '' });
+          const filters = Object.assign({}, next, { member: account ? [account] : [] });
           setView('team');
           setTeamTab('open');
           setTeamFilters(filters);
@@ -1765,7 +1920,7 @@ window.__ModuleLoader__.load({
           .catch(() => {});
         // Initial reminder target is consumed once for this mount.
       }, []);
-      const [closedFilters, setClosedFilters] = useState({ member: '', execution: '', start: '', end: '', q: '' });
+      const [closedFilters, setClosedFilters] = useState({ member: [], execution: [], start: '', end: '', q: '' });
       const [closedSort, setClosedSort] = useState({ key: 'resolvedDate', dir: 1 });
       const [closedPage, setClosedPage] = useState(1);
       const [closedPageSize, setClosedPageSize] = useState(20);
@@ -1801,6 +1956,8 @@ window.__ModuleLoader__.load({
       const teamBusyRef = useRef(false);
       const teamPendingRef = useRef(null);
       const teamSeqRef = useRef(0);
+      const bugSeqRef = useRef(0);
+      const bugAbortRef = useRef(null);
       const reqBusyRef = useRef(false);
       const reqSeqRef = useRef(0);
       // 新建任务弹窗：标题自动匹配迭代的防抖计时器 + 上一次已加载候选的迭代 id
@@ -1832,20 +1989,80 @@ window.__ModuleLoader__.load({
       const [bugColWidths, setBugColWidths] = useState(() => loadColFractions('dsh-zentao-bug-col-widths-v1'));
       const [iterColWidths, setIterColWidths] = useState(() => loadColFractions('dsh-zentao-iter-col-widths-v1'));
       const [pinned, setPinned] = useState(loadPinned);
-      const [dashCardOrder, setDashCardOrder] = useState(() => {
+      const [dashWidgetOrder, setDashWidgetOrder] = useState(() => {
         try {
-          return normalizeDashOrder(JSON.parse(localStorage.getItem(DASH_CARD_ORDER_KEY) || 'null'), DASH_CARD_DEFAULTS);
+          const rankPlaced = localStorage.getItem(DASH_RANK_PLACED_KEY) === '1';
+          const saved = JSON.parse(localStorage.getItem(DASH_WIDGET_ORDER_KEY) || 'null');
+          if (Array.isArray(saved)) {
+            const next = saved.slice();
+            if (!next.includes('doneRank')) {
+              const anchor = next.indexOf('burnTasks');
+              if (anchor >= 0) next.splice(anchor + 1, 0, 'doneRank');
+              else next.push('doneRank');
+            }
+            if (!rankPlaced) {
+              next.splice(next.indexOf('doneRank'), 1);
+              next.unshift('doneRank');
+              try { localStorage.setItem(DASH_RANK_PLACED_KEY, '1'); } catch (error) { /* ignore */ }
+            }
+            return normalizeDashOrder(next, DASH_WIDGET_DEFAULTS);
+          }
+          const order = DASH_WIDGET_DEFAULTS.slice();
+          const legacyCards = normalizeDashOrder(
+            JSON.parse(localStorage.getItem(DASH_CARD_ORDER_KEY) || 'null'),
+            DASH_CARD_DEFAULTS,
+          );
+          const legacyLists = normalizeDashOrder(
+            JSON.parse(localStorage.getItem(DASH_LIST_ORDER_KEY) || 'null'),
+            DASH_LIST_DEFAULTS,
+          );
+          const cardMap = { story: 'summaryStory', bug: 'summaryBug', task: 'summaryTask' };
+          const listMap = { story: 'listStory', bug: 'listBug', task: 'listTask' };
+          const summarySlots = order.map((key, index) => (key.startsWith('summary') ? index : -1)).filter((index) => index >= 0);
+          const listSlots = order.map((key, index) => (key.startsWith('list') ? index : -1)).filter((index) => index >= 0);
+          legacyCards.forEach((key, index) => {
+            if (summarySlots[index] !== undefined) order[summarySlots[index]] = cardMap[key];
+          });
+          legacyLists.forEach((key, index) => {
+            if (listSlots[index] !== undefined) order[listSlots[index]] = listMap[key];
+          });
+          if (!rankPlaced) {
+            try { localStorage.setItem(DASH_RANK_PLACED_KEY, '1'); } catch (error) { /* ignore */ }
+          }
+          return order;
         } catch (error) {
-          return DASH_CARD_DEFAULTS.slice();
+          return DASH_WIDGET_DEFAULTS.slice();
         }
       });
-      const [dashListOrder, setDashListOrder] = useState(() => {
+      const [dashWidgetHidden, setDashWidgetHidden] = useState(() => {
         try {
-          return normalizeDashOrder(JSON.parse(localStorage.getItem(DASH_LIST_ORDER_KEY) || 'null'), DASH_LIST_DEFAULTS);
+          const raw = JSON.parse(localStorage.getItem(DASH_WIDGET_HIDDEN_KEY) || 'null');
+          if (Array.isArray(raw)) return DASH_WIDGET_DEFAULTS.filter((key) => raw.includes(key));
         } catch (error) {
-          return DASH_LIST_DEFAULTS.slice();
+          /* fall back to the default hidden cards */
+        }
+        return DASH_WIDGET_DEFAULTS.filter((key) => DASH_WIDGET_DEFAULT_HIDDEN.includes(key));
+      });
+      const [dashSettingsOpen, setDashSettingsOpen] = useState(false);
+      const [dashCardMenuKey, setDashCardMenuKey] = useState(null);
+      const [dashWidgetSizes, setDashWidgetSizes] = useState(() => {
+        try {
+          const raw = JSON.parse(localStorage.getItem(DASH_WIDGET_SIZE_KEY) || 'null');
+          const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+          const sizes = {};
+          for (const key of DASH_WIDGET_DEFAULTS) {
+            const value = source[key] || DASH_WIDGET_DEFAULT_SIZES[key];
+            if (!value || typeof value !== 'object') continue;
+            const cols = clampDashCols(value.cols, DASH_WIDGET_SPANS[key] || 6);
+            const height = Number(value.height) > 0 ? clampDashHeight(value.height, 0) : 0;
+            sizes[key] = height ? { cols, height } : { cols };
+          }
+          return sizes;
+        } catch (error) {
+          return defaultDashWidgetSizes();
         }
       });
+      const [dashResizing, setDashResizing] = useState(null);
       const [dashPanelOrder, setDashPanelOrder] = useState(() => {
         try {
           return normalizeDashOrder(JSON.parse(localStorage.getItem(DASH_PANEL_ORDER_KEY) || 'null'), DASH_PANEL_DEFAULTS);
@@ -1899,16 +2116,9 @@ window.__ModuleLoader__.load({
           date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
         const mondayOffset = (now.getDay() + 6) % 7;
         const thisMonday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - mondayOffset);
-        const lastMonday = new Date(thisMonday.getFullYear(), thisMonday.getMonth(), thisMonday.getDate() - 7);
-        const lastSunday = new Date(thisMonday.getFullYear(), thisMonday.getMonth(), thisMonday.getDate() - 1);
         return {
-          mode: 'last',
-          from: iso(lastMonday),
-          to: iso(lastSunday),
-          lastFrom: iso(lastMonday),
-          lastTo: iso(lastSunday),
-          thisFrom: iso(thisMonday),
-          thisTo: iso(now),
+          from: iso(thisMonday),
+          to: iso(now),
           data: null,
           loading: false,
           error: '',
@@ -2052,19 +2262,39 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         try {
-          localStorage.setItem(DASH_CARD_ORDER_KEY, JSON.stringify(dashCardOrder));
+          localStorage.setItem(DASH_WIDGET_ORDER_KEY, JSON.stringify(dashWidgetOrder));
         } catch (error) {
           /* ignore */
         }
-      }, [dashCardOrder]);
+      }, [dashWidgetOrder]);
 
       useEffect(() => {
         try {
-          localStorage.setItem(DASH_LIST_ORDER_KEY, JSON.stringify(dashListOrder));
+          localStorage.setItem(DASH_WIDGET_HIDDEN_KEY, JSON.stringify(dashWidgetHidden));
         } catch (error) {
           /* ignore */
         }
-      }, [dashListOrder]);
+      }, [dashWidgetHidden]);
+
+      useEffect(() => {
+        if (!dashSettingsOpen) return undefined;
+        const closeOnOutside = (event) => {
+          if (event.target && event.target.closest && event.target.closest('.zt-dash-settings-wrap')) return;
+          setDashSettingsOpen(false);
+        };
+        document.addEventListener('mousedown', closeOnOutside);
+        return () => document.removeEventListener('mousedown', closeOnOutside);
+      }, [dashSettingsOpen]);
+
+      useEffect(() => {
+        if (!dashCardMenuKey) return undefined;
+        const closeOnOutside = (event) => {
+          if (event.target && event.target.closest && event.target.closest('.zt-dash-card-menu-wrap')) return;
+          setDashCardMenuKey(null);
+        };
+        document.addEventListener('mousedown', closeOnOutside);
+        return () => document.removeEventListener('mousedown', closeOnOutside);
+      }, [dashCardMenuKey]);
 
       useEffect(() => {
         try {
@@ -2110,8 +2340,7 @@ window.__ModuleLoader__.load({
         if (!dashDrag || dashDrag.group !== group) return;
         event.preventDefault();
         const after = dashAfter(event);
-        setDashCardOrder((prev) => (group === 'cards' ? reorderDashKeys(prev, dashDrag.key, key, after) : prev));
-        setDashListOrder((prev) => (group === 'lists' ? reorderDashKeys(prev, dashDrag.key, key, after) : prev));
+        setDashWidgetOrder((prev) => (group === 'widgets' ? reorderDashKeys(prev, dashDrag.key, key, after) : prev));
         setDashPanelOrder((prev) => (group === 'panels' ? reorderDashKeys(prev, dashDrag.key, key, after) : prev));
         setDashDrag(null);
         setDashDrop(null);
@@ -2119,6 +2348,137 @@ window.__ModuleLoader__.load({
       const endDashDrag = () => {
         setDashDrag(null);
         setDashDrop(null);
+      };
+      const toggleDashWidget = (key, visible) => {
+        setDashWidgetHidden((prev) => {
+          const next = new Set(prev);
+          if (visible) next.delete(key);
+          else next.add(key);
+          return DASH_WIDGET_DEFAULTS.filter((item) => next.has(item));
+        });
+      };
+      const hideDashWidget = (key) => {
+        toggleDashWidget(key, false);
+        setDashCardMenuKey(null);
+      };
+      const resetDashLayout = () => {
+        const order = DASH_WIDGET_DEFAULTS.slice();
+        const hidden = DASH_WIDGET_DEFAULTS.filter((key) => DASH_WIDGET_DEFAULT_HIDDEN.includes(key));
+        const sizes = defaultDashWidgetSizes();
+        setDashWidgetOrder(order);
+        setDashWidgetHidden(hidden);
+        setDashWidgetSizes(sizes);
+        setDashDrag(null);
+        setDashDrop(null);
+        setDashResizing(null);
+        setDashCardMenuKey(null);
+        setDashSettingsOpen(false);
+        try {
+          localStorage.setItem(DASH_WIDGET_ORDER_KEY, JSON.stringify(order));
+          localStorage.setItem(DASH_WIDGET_HIDDEN_KEY, JSON.stringify(hidden));
+          localStorage.setItem(DASH_WIDGET_SIZE_KEY, JSON.stringify(sizes));
+        } catch (error) {
+          /* ignore */
+        }
+      };
+      const renderDashCardMenu = (key) =>
+        h(
+          'div',
+          { className: 'zt-dash-card-menu-wrap' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'zt-icon-btn zt-dash-card-menu-btn',
+              title: '卡片设置',
+              'aria-label': '卡片设置',
+              'aria-haspopup': 'menu',
+              'aria-expanded': dashCardMenuKey === key ? 'true' : 'false',
+              draggable: false,
+              onDragStart: (event) => event.preventDefault(),
+              onClick: (event) => {
+                event.stopPropagation();
+                setDashCardMenuKey((current) => (current === key ? null : key));
+              },
+            },
+            h(GlyphIcon, { name: 'settings', size: 14 }),
+          ),
+          dashCardMenuKey === key
+            ? h(
+                'div',
+                { className: 'zt-dash-card-menu', role: 'menu' },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'zt-dash-card-menu-item',
+                    role: 'menuitem',
+                    onClick: (event) => {
+                      event.stopPropagation();
+                      hideDashWidget(key);
+                    },
+                  },
+                  '隐藏该卡片',
+                ),
+              )
+            : null,
+        );
+      const beginDashResize = (key) => (event) => {
+        if (event.pointerType === 'mouse' && event.button !== 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const handle = event.currentTarget;
+        const widget = handle.closest('.zt-dash-widget');
+        const flow = handle.closest('.zt-dash-flow');
+        if (!widget || !flow) return;
+        const rect = widget.getBoundingClientRect();
+        const flowStyle = getComputedStyle(flow);
+        const gap = parseFloat(flowStyle.columnGap || flowStyle.gap) || 14;
+        const gridWidth = flow.clientWidth || rect.width;
+        const columnCount = Math.max(1, flowStyle.gridTemplateColumns.split(/\s+/).filter(Boolean).length || 6);
+        const step = (gridWidth - gap * (columnCount - 1)) / columnCount + gap;
+        const saved = dashWidgetSizes[key] || {};
+        const startCols = clampDashCols(saved.cols, DASH_WIDGET_SPANS[key] || 6);
+        const startHeight = clampDashHeight(saved.height, rect.height || DASH_WIDGET_MIN_HEIGHT);
+        const startX = event.clientX;
+        const startY = event.clientY;
+        const pointerId = event.pointerId;
+        let latest = { cols: startCols, height: Math.round(startHeight) };
+        const onMove = (moveEvent) => {
+          if (step > 0) {
+            const cols = clampDashCols(startCols + Math.round((moveEvent.clientX - startX) / step), startCols);
+            const height = clampDashHeight(startHeight + (moveEvent.clientY - startY), startHeight);
+            latest = { cols, height };
+            setDashWidgetSizes((prev) => Object.assign({}, prev, { [key]: latest }));
+          }
+        };
+        const finish = () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', finish);
+          window.removeEventListener('pointercancel', finish);
+          try {
+            handle.releasePointerCapture(pointerId);
+          } catch (error) {
+            /* ignore */
+          }
+          const next = Object.assign({}, dashWidgetSizes, { [key]: latest });
+          try {
+            localStorage.setItem(DASH_WIDGET_SIZE_KEY, JSON.stringify(next));
+          } catch (error) {
+            /* ignore */
+          }
+          setDashWidgetSizes(next);
+          setDashResizing(null);
+        };
+        setDashResizing(key);
+        try {
+          handle.setPointerCapture(pointerId);
+        } catch (error) {
+          /* ignore */
+        }
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', finish);
+        window.addEventListener('pointercancel', finish);
       };
       const dashDropClass = (group, key) =>
         dashDrop && dashDrop.group === group && dashDrop.key === key ? ' zt-dash-drop-target' : '';
@@ -2182,6 +2542,7 @@ window.__ModuleLoader__.load({
       });
 
       const myTasksRef = useRef(myTasks);
+      const deletedTaskIdsRef = useRef(new Set());
       useEffect(() => {
         myTasksRef.current = myTasks;
       }, [myTasks]);
@@ -2377,6 +2738,7 @@ window.__ModuleLoader__.load({
       }, [commitProjectEmojis]);
       const storyImageInputRef = useRef(null);
       const itemDialogRef = useRef(null);
+      const itemModalIterationRef = useRef(0);
       const [settingsOpen, setSettingsOpen] = useState(false);
       const [settingsTab, setSettingsTab] = useState('zentao');
       const [syncSection, setSyncSection] = useState('overview');
@@ -3155,14 +3517,14 @@ window.__ModuleLoader__.load({
         setBurnRange((prev) => Object.assign({}, prev, { loading: true, error: '' }));
         try {
           const res = await api('/zentao/api/burn?from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to));
-          if (!res || res.ok === false) throw new Error((res && res.error) || '读取燃尽数据失败');
+          if (!res || res.ok === false) throw new Error((res && res.error) || '读取趋势数据失败');
           setBurnRange((prev) => Object.assign({}, prev, { loading: false, error: '', data: res }));
         } catch (error) {
           const message = error && error.message ? error.message : String(error);
           setBurnRange((prev) =>
             Object.assign({}, prev, {
               loading: false,
-              error: /unknown endpoint|not found|404/i.test(message) ? '需要重启 DSH 后才能切换区间' : message,
+              error: message,
             }),
           );
         } finally {
@@ -3244,7 +3606,9 @@ window.__ModuleLoader__.load({
           // 时间戳同时绕过浏览器 HTTP 缓存；fresh=1 让宿主跳过 60 秒缓存
           const res = await api('/zentao/api/my-tasks?fresh=' + (fresh ? '1' : '0') + '&t=' + Date.now());
           if (!res || !res.ok) throw new Error((res && res.error) || '读取我的任务失败');
-          const tasks = decodeRowTitles(res.tasks || [], 'title').map((task) => {
+          const tasks = decodeRowTitles(res.tasks || [], 'title')
+            .filter((task) => !deletedTaskIdsRef.current.has(String(task.id)))
+            .map((task) => {
             const override = taskOverridesRef.current.get(String(task.id));
             if (!override) return task;
             if (override.until < Date.now()) {
@@ -3274,6 +3638,14 @@ window.__ModuleLoader__.load({
           loadTeamBrief(false);
         }
       }, [dashboard.data, dashboard.loading, myTasks.loading, myTasks.tasks.length, loadDashboard, loadMyTasks, loadTeamBrief]);
+
+      useEffect(() => {
+        // 首页本周趋势图：进入首页且确认是管理层后加载一次。
+        if (view !== 'dashboard') return;
+        if (!teamBrief.data || teamBrief.data.isTop !== true) return;
+        if (burnRange.data || burnRange.loading || burnRange.error) return;
+        loadBurn(burnRange.from, burnRange.to);
+      }, [view, teamBrief.data, burnRange.data, burnRange.loading, burnRange.error, burnRange.from, burnRange.to, loadBurn]);
 
       useEffect(() => {
         // 进入日历视图时缓存迭代列表，供「添加待办」按任务名称自动匹配
@@ -4034,12 +4406,13 @@ window.__ModuleLoader__.load({
           const result = await apiCreate('/zentao/api/task-delete', { id: pending.task.id });
           if (!result || !result.ok) throw new Error((result && result.error) || '任务删除失败');
           setTaskDeleteConfirm(null);
+          deletedTaskIdsRef.current.add(String(pending.task.id));
           setActionError('已删除任务「' + (pending.task.title || '') + '」');
           setMyTasks((prev) =>
             prev ? Object.assign({}, prev, { tasks: (prev.tasks || []).filter((item) => String(item.id) !== String(pending.task.id)) }) : prev,
           );
           if (dayTaskId && String(dayTaskId) === String(pending.task.id)) setDayTaskId(null);
-          await loadMyTasks(false);
+          await loadMyTasks(true);
           if (view === 'team') {
             teamFreshAtRef.current = 0;
             await loadTeamTasks(true, { tab: teamTab, filters: teamFilters, sort: teamSort, page: teamPage, pageSize: teamPageSize });
@@ -4504,9 +4877,56 @@ window.__ModuleLoader__.load({
         reader.readAsDataURL(file);
       };
 
-      const openItemModal = async (kind) => {
-        const executionId = Number(selection.executionId) || 0;
-        if (!executionId) return;
+      const loadItemModalIteration = async (execution) => {
+        if (!execution) return;
+        const requestId = ++itemModalIterationRef.current;
+        setItemModal((prev) =>
+          prev
+            ? Object.assign({}, prev, {
+                executionId: Number(execution.id) || 0,
+                executionName: execution.name || '',
+                projectId: Number(execution.projectId) || 0,
+                productId: Number(execution.productId) || 0,
+                loading: true,
+                error: '',
+              })
+            : prev,
+        );
+        try {
+          let productId = Number(execution.productId) || 0;
+          if (!productId) {
+            const product = await api('/zentao/api/execution-product?id=' + execution.id).catch(() => null);
+            productId = Number(product && product.ok && product.productId) || 0;
+          }
+          if (!productId) throw new Error('无法确定当前迭代所属产品');
+          const users = await api('/zentao/api/iteration-users?executionId=' + execution.id).catch(() => null);
+          if (requestId !== itemModalIterationRef.current) return;
+          setItemModal((prev) =>
+            prev
+              ? Object.assign({}, prev, {
+                  productId,
+                  users: users && users.ok ? users.users || [] : [],
+                  loading: false,
+                })
+              : prev,
+          );
+        } catch (error) {
+          if (requestId !== itemModalIterationRef.current) return;
+          setItemModal((prev) => (prev ? Object.assign({}, prev, { loading: false, error: error.message, productId: 0 }) : prev));
+        }
+      };
+
+      const changeItemModalIteration = (executionId) => {
+        if (!itemModal) return;
+        const execution = (itemModal.iterations || []).find((item) => Number(item.id) === Number(executionId));
+        if (!execution) return;
+        setItemModal((prev) => (prev ? Object.assign({}, prev, { iterationOpen: false, iterationQuery: '' }) : prev));
+        loadItemModalIteration(execution);
+      };
+
+      const openItemModal = async (kind, options = {}) => {
+        const executionId = Number((options && options.executionId) || selection.executionId) || 0;
+        const requestId = ++itemModalIterationRef.current;
         setItemModal({
           kind,
           title: '',
@@ -4515,6 +4935,9 @@ window.__ModuleLoader__.load({
           priority: '3',
           assignedTo: '',
           users: [],
+          iterations: [],
+          iterationOpen: false,
+          iterationQuery: '',
           loading: true,
           submitting: false,
           uploadingImage: false,
@@ -4526,34 +4949,15 @@ window.__ModuleLoader__.load({
         });
         try {
           const iterations = await api('/zentao/api/iterations');
+          if (requestId !== itemModalIterationRef.current) return;
           if (!iterations || !iterations.ok) throw new Error((iterations && iterations.error) || '读取迭代信息失败');
-          const execution = (iterations.iterations || []).find((item) => Number(item.id) === executionId);
-          if (!execution) throw new Error('当前迭代不在可写列表中');
-          let productId = Number(execution.productId) || 0;
-          if (!productId) {
-            const product = await api('/zentao/api/execution-product?id=' + executionId).catch(() => null);
-            productId = Number(product && product.ok && product.productId) || 0;
-          }
-          if (!productId) throw new Error('无法确定当前迭代所属产品');
-          setItemModal((prev) =>
-            prev
-              ? Object.assign({}, prev, {
-                  productId,
-                  executionName: execution.name || prev.executionName,
-                  projectId: Number(execution.projectId) || prev.projectId,
-                })
-              : prev,
-          );
-          const users = await api('/zentao/api/iteration-users?executionId=' + executionId).catch(() => null);
-          setItemModal((prev) =>
-            prev
-              ? Object.assign({}, prev, {
-                  users: users && users.ok ? users.users || [] : [],
-                  loading: false,
-                })
-              : prev,
-          );
+          const list = (iterations.iterations || []).filter((item) => ['wait', 'doing'].includes(String(item.status || '')));
+          if (!list.length) throw new Error('没有可选择的迭代（仅支持进行中和未开始的迭代）');
+          const execution = list.find((item) => Number(item.id) === executionId) || list[0];
+          setItemModal((prev) => (prev ? Object.assign({}, prev, { iterations: list }) : prev));
+          await loadItemModalIteration(execution);
         } catch (error) {
+          if (requestId !== itemModalIterationRef.current) return;
           setItemModal((prev) => (prev ? Object.assign({}, prev, { loading: false, error: error.message }) : prev));
         }
       };
@@ -4588,9 +4992,11 @@ window.__ModuleLoader__.load({
             }),
           });
           if (!res || !res.ok) throw new Error((res && res.error) || '创建失败');
+          const kind = itemModal.kind;
           setItemModal(null);
-          if (selection.executionId) loadItems(selection.executionId, false, tab);
-          loadDashboard(true);
+          if (view === 'stories') await loadTeamStories(true);
+          else if (selection.executionId) await loadItems(selection.executionId, true, kind);
+          await loadDashboard(true);
         } catch (error) {
           setItemModal((prev) => (prev ? Object.assign({}, prev, { submitting: false, error: error.message }) : prev));
         }
@@ -5119,15 +5525,19 @@ window.__ModuleLoader__.load({
             tab,
             page: String(page || 1),
             pageSize: String(pageSize || 20),
-            member: filters.member || '',
-            execution: filters.execution || '',
-            status: filters.status || '',
             start: filters.start || '',
             end: filters.end || '',
             q: filters.q || '',
             sort: sort.key,
             dir: String(sort.dir),
           });
+          for (const [key, values] of [
+            ['member', filters.member],
+            ['execution', filters.execution],
+            ['status', filters.status],
+          ]) {
+            for (const value of Array.isArray(values) ? values : values ? [values] : []) params.append(key, String(value));
+          }
           if (fresh) params.set('fresh', '1');
           else params.set('t', String(Date.now()));
           const res = await api('/zentao/api/team-tasks?' + params.toString(), { signal: controller.signal });
@@ -5172,16 +5582,30 @@ window.__ModuleLoader__.load({
         }
       };
 
-      const loadTeamBugs = async (fresh = false) => {
+      const loadTeamBugs = async (fresh = false, force = false) => {
+        const seq = ++bugSeqRef.current;
+        if (bugAbortRef.current) bugAbortRef.current.abort();
+        const controller = new AbortController();
+        bugAbortRef.current = controller;
+        const timer = setTimeout(() => controller.abort(), 60000);
         setTeamBugs((prev) => Object.assign({}, prev, { loading: true, error: '' }));
         try {
-          const res = await api('/zentao/api/team-bugs' + (fresh ? '?fresh=1' : '?t=' + Date.now()));
+          const suffix = fresh ? '?fresh=1' + (force ? '&force=1' : '') : '?t=' + Date.now();
+          const res = await api('/zentao/api/team-bugs' + suffix, { signal: controller.signal });
+          if (seq !== bugSeqRef.current) return;
           if (!res || !res.ok) throw new Error((res && res.error) || '读取 BUG 失败');
           const bugs = decodeRowTitles(res.bugs || [], 'title');
           setTeamBugs({ loading: false, error: '', bugs, members: res.members || [], loaded: true });
           writeSnapshotState('dsh-zentao-team-bugs-v1', { bugs, members: res.members || [] });
         } catch (error) {
-          setTeamBugs((prev) => Object.assign({}, prev, { loading: false, error: error.message }));
+          if (seq !== bugSeqRef.current) return;
+          const message = error && error.name === 'AbortError'
+            ? '刷新超时，请检查禅道连接'
+            : (error && error.message) || '读取 BUG 失败';
+          setTeamBugs((prev) => Object.assign({}, prev, { loading: false, error: message }));
+        } finally {
+          clearTimeout(timer);
+          if (bugAbortRef.current === controller) bugAbortRef.current = null;
         }
       };
 
@@ -5993,10 +6417,6 @@ window.__ModuleLoader__.load({
         [contexts, selection, messages, pendingImages, loadTree, loadExecs, loadItems, loadMyTasks, loadDashboard],
       );
 
-      useEffect(() => {
-        if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-      }, [messages, statusText]);
-
       // 浮动小助手每次展开都定位到最新一条问答（面板 display:none 时高度为 0，滚动位置会失效）
       useEffect(() => {
         if (!floatChat || !floatChatOpen) return undefined;
@@ -6012,6 +6432,10 @@ window.__ModuleLoader__.load({
           clearTimeout(timer);
         };
       }, [floatChat, floatChatOpen]);
+
+      useEffect(() => {
+        if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      }, [messages, statusText]);
 
       useEffect(() => {
         if (!cellEditor) return undefined;
@@ -6213,12 +6637,12 @@ window.__ModuleLoader__.load({
         { key: 'assignee', label: '指派人', className: 'zt-col-assignee', type: 'text', value: (i) => i.assignedTo || '' },
         {
           key: 'status',
-          label: tab === 'bug' ? '方案' : '阶段',
+          label: tab === 'bug' ? '解决方案' : '阶段',
           className: 'zt-col-state',
           type: 'text',
           value: (i) => (i.type === 'story' ? i.stageText || i.stage || i.statusText : i.type === 'bug' ? i.resolution : i.statusText) || '',
         },
-        // BUG-only 状态 column: actual ZenTao BUG status, before 方案.
+        // BUG-only 状态 column: actual ZenTao BUG status, before 解决方案.
         {
           key: 'bugStatus',
           label: '状态',
@@ -6316,9 +6740,11 @@ window.__ModuleLoader__.load({
             })()
           : tab === 'bug'
             ? (() => {
-                const index = orderedColumns.findIndex((column) => column.key === 'status');
-                if (index < 0) return orderedColumns.concat([bugStatusColumn]);
-                return orderedColumns.slice(0, index).concat([bugStatusColumn], orderedColumns.slice(index));
+                // BUG 列表不显示「模块」列。
+                const bugColumns = orderedColumns.filter((column) => column.key !== 'module');
+                const index = bugColumns.findIndex((column) => column.key === 'status');
+                if (index < 0) return bugColumns.concat([bugStatusColumn]);
+                return bugColumns.slice(0, index).concat([bugStatusColumn], bugColumns.slice(index));
               })()
             : orderedColumns;
 
@@ -6507,7 +6933,7 @@ window.__ModuleLoader__.load({
             {
               className: 'zt-cell-action',
               type: 'button',
-              title: '点击修改' + (item.type === 'bug' ? '方案' : '状态'),
+              title: '点击修改' + (item.type === 'bug' ? '解决方案' : '状态'),
               onClick: (event) => openCellEditor(item, 'status', event),
             },
             h('span', { className: 'zt-tag zt-tag-' + statusTone(item.status) }, statusLabel(item)),
@@ -7175,12 +7601,16 @@ window.__ModuleLoader__.load({
             .catch((error) => fail(error.message));
           return;
         }
-        api('/zentao/api/assign-options?type=' + item.type + '&id=' + item.id)
+        const executionId = Number(item.executionId || (selection && selection.executionId)) || 0;
+        api('/zentao/api/assign-options?type=' + item.type + '&id=' + item.id + (executionId ? '&executionId=' + executionId : ''))
           .then((data) => {
+            if (!data || !data.ok) throw new Error((data && data.error) || '读取可指派成员失败');
+            const users = data.users || [];
+            if (!users.length) throw new Error('没有可指派的成员');
             setCellEditor((prev) =>
               prev && prev.item === item && prev.field === field
                 ? Object.assign({}, prev, {
-                    options: (data.users || []).map((user) => ({ value: user.value, label: user.label })),
+                    options: users.map((user) => ({ value: user.value, label: user.label })),
                     loading: false,
                   })
                 : prev,
@@ -7229,7 +7659,11 @@ window.__ModuleLoader__.load({
             result = await api('/zentao/api/bug-status', {
               method: 'POST',
               headers: Object.assign({}, HEADERS, { 'content-type': 'application/json' }),
-              body: JSON.stringify({ id: editor.item.id, statusKey: option.value }),
+              body: JSON.stringify({
+                id: editor.item.id,
+                statusKey: option.value,
+                executionId: Number(editor.item.executionId) || 0,
+              }),
             });
             if (!result.ok) throw new Error(result.error || 'BUG 状态修改失败');
           } else if (editor.field === 'execution' && editor.item.type === 'task') {
@@ -7301,7 +7735,14 @@ window.__ModuleLoader__.load({
               loadTeamTasks(true, { tab: 'open', filters: teamFilters, sort: teamSort, page: teamPage, pageSize: teamPageSize, force: true }).catch(() => {});
             }
           } else {
-            if (selection.executionId) await loadItems(selection.executionId, true);
+            if (selection.executionId) {
+              if (view === 'bugs') {
+                // BUG 视图先刷新 BUG 聚合；项目列表在后台同步，别挡着当前列表。
+                loadItems(selection.executionId, true, 'bug').catch(() => {});
+              } else {
+                await loadItems(selection.executionId, true, tab);
+              }
+            }
             if (view === 'team') {
               teamFreshAtRef.current = 0;
               await loadTeamTasks(true, { tab: 'open', filters: teamFilters, sort: teamSort, page: teamPage, pageSize: teamPageSize });
@@ -9683,36 +10124,6 @@ window.__ModuleLoader__.load({
           if (!sCount && !bCount && !tCount) return;
           lines.push(label + '团队新增 ' + sCount + ' 个研发需求、' + bCount + ' 个 BUG、' + tCount + ' 个任务。');
         };
-        // 高层也能看到自己的任务：昨天完成 / 今天待完成 / 延期，数字可点
-        const pushMyTasksLine = () => {
-          const mine = data.personal || {};
-          const account = String(mine.account || '');
-          if (!account) return;
-          const yesterday = String(mine.yesterday || '');
-          const dueToday = mine.dueToday || 0;
-          const overdue = mine.overdue || 0;
-          const pending = mine.pending || 0;
-          const line = [
-            '你自己的待办：共 ',
-            numSeg(pending, { kind: 'tasks-open', member: account, status: '__todo__' }, pending > 0 ? 'warn' : ''),
-            ' 个（未开始 / 进行中）',
-          ];
-          if (dueToday > 0) {
-            line.push('，其中 ');
-            line.push(numSeg(dueToday, { kind: 'tasks-open', member: account, status: '__today__' }, 'warn'));
-            line.push(' 个今天到期');
-          }
-          if (overdue > 0) {
-            line.push('，');
-            line.push(numSeg(overdue, { kind: 'tasks-open', member: account, status: '__overdue__' }, 'alert'));
-            line.push(' 个已过期');
-          }
-          line.push('；昨天完成 ');
-          line.push(numSeg(mine.solvedYesterday || 0, { kind: 'tasks-done-by', member: account, from: yesterday, to: yesterday }));
-          line.push(' 个。');
-          lines.push(line);
-        };
-
         const pushDelayLine = () => {
           if ((week.iterationsDelayed || 0) + (week.tasksDelayed || 0) > 0) {
             const line = ['⚠️ 目前有 '];
@@ -9884,10 +10295,6 @@ window.__ModuleLoader__.load({
           { label: '延期任务', value: week.tasksDelayed || 0, alert: (week.tasksDelayed || 0) > 0, go: { kind: 'tasks-open', status: '__overdue__' } },
         );
 
-        // ④ 我自己的今天待办
-        pushDivider();
-        pushMyTasksLine();
-
         const delays = (week.iterationsDelayed || 0) + (week.tasksDelayed || 0);
         const mine = data.personal || {};
         if ((mine.overdue || 0) > 0 || delays > 0) face = 'sorry';
@@ -9985,19 +10392,19 @@ window.__ModuleLoader__.load({
           const execution = go.executionId ? String(go.executionId) : '';
           const member = go.member || '';
           if (go.key === 'stories') {
-            setReqFilters({ execution, member, status: 'open', stage: '', q: '', closedFrom: '', closedTo: '' });
+            setReqFilters({ execution: execution ? [execution] : [], member: member ? [member] : [], status: ['active'], stage: [], q: '', closedFrom: '', closedTo: '' });
             setReqPage(1);
             setReqSelected([]);
             goToView('stories');
             return;
           }
           if (go.key === 'bugs') {
-            setBugFilters({ status: '', member, execution, resolvedFrom: '', resolvedTo: '', q: '' });
+            setBugFilters({ status: [], member: member ? [member] : [], execution: execution ? [execution] : [], resolvedFrom: '', resolvedTo: '', q: '' });
             setBugPage(1);
             goToView('bugs');
             return;
           }
-          const next = { member, execution, status: '__todo__', start: '', end: '', q: '' };
+          const next = { member: member ? [member] : [], execution: execution ? [execution] : [], status: ['__todo__'], start: '', end: '', q: '' };
           if (view !== 'team') jumpReturnRef.current = view;
           setTeamFilters(next);
           setTeamTab('open');
@@ -10010,7 +10417,7 @@ window.__ModuleLoader__.load({
         if (go.kind === 'stories-closed') {
           const from = go.from || '';
           const to = go.to || from;
-          setReqFilters({ execution: '', member: go.member || '', status: 'closed', stage: '', q: '', closedFrom: from, closedTo: to });
+          setReqFilters({ execution: [], member: go.member ? [go.member] : [], status: ['closed'], stage: [], q: '', closedFrom: from, closedTo: to });
           setReqPage(1);
           setReqSelected([]);
           goToView('stories');
@@ -10020,7 +10427,7 @@ window.__ModuleLoader__.load({
           // 完成任务 = 状态「已完成」+ 解决时间在区间内（不是「已关闭」）。
           const from = go.from || '';
           const to = go.to || from;
-          const next = { member: '', execution: '', status: '__done__', start: from, end: to, q: '' };
+          const next = { member: [], execution: [], status: ['__done__'], start: from, end: to, q: '' };
           const sort = { key: 'resolvedDate', dir: -1 };
           if (view !== 'team') jumpReturnRef.current = view;
           setTeamFilters(next);
@@ -10035,7 +10442,7 @@ window.__ModuleLoader__.load({
         if (go.kind === 'tasks-done-by') {
           const from = go.from || '';
           const to = go.to || from;
-          const next = { member: go.member || '', execution: '', status: '__done__', start: from, end: to, q: '' };
+          const next = { member: go.member ? [go.member] : [], execution: [], status: ['__done__'], start: from, end: to, q: '' };
           const sort = { key: 'resolvedDate', dir: -1 };
           if (view !== 'team') jumpReturnRef.current = view;
           setTeamFilters(next);
@@ -10047,7 +10454,7 @@ window.__ModuleLoader__.load({
           return;
         }
         if (go.kind === 'tasks-open') {
-          const next = { member: go.member || '', execution: '', status: go.status || '', start: '', end: '', q: '' };
+          const next = { member: go.member ? [go.member] : [], execution: [], status: go.status ? [go.status] : [], start: '', end: '', q: '' };
           if (view !== 'team') jumpReturnRef.current = view;
           setTeamFilters(next);
           setTeamTab('open');
@@ -10059,9 +10466,9 @@ window.__ModuleLoader__.load({
         if (go.kind === 'bugs') {
           const from = go.from || '';
           setBugFilters({
-            status: go.status || '',
-            member: go.member || '',
-            execution: '',
+            status: go.status ? [go.status] : [],
+            member: go.member ? [go.member] : [],
+            execution: [],
             resolvedFrom: from,
             resolvedTo: go.to || from,
             q: '',
@@ -10072,10 +10479,10 @@ window.__ModuleLoader__.load({
         }
         if (go.kind === 'stories-open') {
           setReqFilters({
-            execution: '',
-            member: go.member || '',
-            status: 'open',
-            stage: '',
+            execution: [],
+            member: go.member ? [go.member] : [],
+            status: ['active'],
+            stage: [],
             q: '',
             closedFrom: '',
             closedTo: '',
@@ -10086,7 +10493,7 @@ window.__ModuleLoader__.load({
           return;
         }
         if (go.kind === 'iterations') {
-          setIterFilters({ project: '', status: go.status || '', delayed: go.delayed || '', q: '' });
+          setIterFilters({ project: [], status: go.status ? [go.status] : [], delayed: go.delayed ? [go.delayed] : [], q: '' });
           goToView('iterations');
         }
       };
@@ -10275,20 +10682,27 @@ window.__ModuleLoader__.load({
 
       const renderBriefCharts = () => {
         const data = teamBrief.data;
-        if (!data || data.isTop !== true) return null;
+        if (!data || data.isTop !== true) return [];
         const iterations = Array.isArray(data.iterationBars) ? data.iterationBars : [];
         const members = Array.isArray(data.memberBars) ? data.memberBars : [];
-        if (!iterations.length && !members.length) return null;
-        return h(
-          'div',
-          { className: 'zt-ai-charts' },
-          renderBriefChart('进行中迭代', '未关闭需求 / BUG / 未完成任务的分布', iterations, 'iter', (group, key) =>
-            jumpFromBrief({ kind: 'brief-bar', scope: 'iter', key, executionId: group.id, member: '', label: group.name }),
-          ),
-          renderBriefChart('团队成员', '指派给每个成员的未完成事项', members, 'member', (group, key) =>
-            jumpFromBrief({ kind: 'brief-bar', scope: 'member', key, member: group.account || '', label: group.name }),
-          ),
-        );
+        const widgets = [];
+        if (iterations.length) {
+          widgets.push({
+            key: 'briefIterations',
+            node: renderBriefChart('进行中迭代', '未关闭需求 / BUG / 未完成任务的分布', iterations, 'iter', (group, key) =>
+              jumpFromBrief({ kind: 'brief-bar', scope: 'iter', key, executionId: group.id, member: '', label: group.name }),
+            ),
+          });
+        }
+        if (members.length) {
+          widgets.push({
+            key: 'briefMembers',
+            node: renderBriefChart('团队成员', '指派给每个成员的未完成事项', members, 'member', (group, key) =>
+              jumpFromBrief({ kind: 'brief-bar', scope: 'member', key, member: group.account || '', label: group.name }),
+            ),
+          });
+        }
+        return widgets;
       };
 
       // 团队投入时间：每人一张图（按项目汇总已消耗工时），可切换成表格
@@ -10415,9 +10829,9 @@ window.__ModuleLoader__.load({
       };
 
       const BURN_SERIES = [
-        { key: 'stories', title: '研发需求燃尽', color: 'var(--zt-ai-c-story)' },
-        { key: 'bugs', title: 'BUG 燃尽', color: 'var(--zt-ai-c-bug)' },
-        { key: 'tasks', title: '任务燃尽', color: 'var(--zt-ai-c-task)' },
+        { key: 'bugs', title: '本周关闭 BUG 数量', color: 'var(--zt-ai-c-bug)' },
+        { key: 'stories', title: '本周关闭研发需求数量', color: 'var(--zt-ai-c-story)' },
+        { key: 'tasks', title: '本周完成任务数量', color: 'var(--zt-ai-c-task)' },
       ];
 
       const renderBurnChart = (series, days) => {
@@ -10437,10 +10851,6 @@ window.__ModuleLoader__.load({
         const line = values.map((value, index) => pointX(index) + ',' + pointY(value)).join(' ');
         const area =
           padLeft + ',' + (padTop + innerHeight) + ' ' + line + ' ' + pointX(values.length - 1) + ',' + (padTop + innerHeight);
-        const ideal = [
-          pointX(0) + ',' + pointY(values[0] || 0),
-          pointX(values.length - 1) + ',' + pointY(0),
-        ].join(' ');
         const axisIndexes = (() => {
           const last = values.length - 1;
           if (last <= 0) return [0];
@@ -10452,30 +10862,66 @@ window.__ModuleLoader__.load({
           'svg',
           { className: 'zt-burn-svg', viewBox: '0 0 ' + width + ' ' + height, role: 'img', 'aria-label': series.title },
           h('polygon', { className: 'zt-burn-area', points: area, fill: series.color }),
-          h('polyline', { className: 'zt-burn-ideal', points: ideal }),
           h('polyline', { className: 'zt-burn-line', points: line, stroke: series.color }),
           showDots
             ? values.map((value, index) =>
-                h('circle', {
-                  key: 'dot-' + index,
-                  className: 'zt-burn-dot',
-                  cx: pointX(index),
-                  cy: pointY(value),
-                  r: 2.4,
-                  fill: series.color,
-                }),
+                (() => {
+                  const day = days[index] || {};
+                  const date = String(day.date || '');
+                  const openDay = () => {
+                    if (!date) return;
+                    jumpFromBrief({
+                      kind: series.key === 'bugs' ? 'bugs' : series.key === 'stories' ? 'stories-closed' : 'tasks-closed',
+                      from: date,
+                      to: date,
+                    });
+                  };
+                  return h(
+                    'g',
+                    {
+                      key: 'dot-' + index,
+                      className: 'zt-burn-dot-group',
+                      role: 'button',
+                      tabIndex: 0,
+                      'aria-label': date + ' ' + series.title + ' ' + value,
+                      onClick: openDay,
+                      onKeyDown: (event) => {
+                        if (event.key !== 'Enter' && event.key !== ' ') return;
+                        event.preventDefault();
+                        openDay();
+                      },
+                    },
+                    h('title', null, date + ' · ' + value + ' 条，点击查看'),
+                    h('circle', {
+                      className: 'zt-burn-dot-hit',
+                      cx: pointX(index),
+                      cy: pointY(value),
+                      r: 10,
+                    }),
+                    h('circle', {
+                      className: 'zt-burn-dot',
+                      cx: pointX(index),
+                      cy: pointY(value),
+                      r: 2.8,
+                      fill: series.color,
+                    }),
+                  );
+                })(),
               )
             : null,
-          h('text', { className: 'zt-burn-value', x: pointX(0), y: pointY(values[0] || 0) - 6, textAnchor: 'start' }, String(values[0] || 0)),
-          h(
-            'text',
-            {
-              className: 'zt-burn-value',
-              x: pointX(values.length - 1),
-              y: pointY(values[values.length - 1] || 0) - 6,
-              textAnchor: 'end',
-            },
-            String(values[values.length - 1] || 0),
+          values.map((value, index) =>
+            h(
+              'text',
+              {
+                key: 'value-' + index,
+                className: 'zt-burn-value',
+                x: pointX(index),
+                y: pointY(value) - 6,
+                textAnchor:
+                  values.length === 1 ? 'middle' : index === 0 ? 'start' : index === values.length - 1 ? 'end' : 'middle',
+              },
+              String(value),
+            ),
           ),
           axisIndexes.map((index, order) =>
             h(
@@ -10493,118 +10939,134 @@ window.__ModuleLoader__.load({
         );
       };
 
-      const burnPickerValue = () => {
-        const active = burnRange.mode;
-        if (active === 'custom' && burnRange.data) return burnRange.data;
-        if (active === 'last' && teamBrief.data && teamBrief.data.burnDown) return teamBrief.data.burnDown;
-        return burnRange.data;
-      };
-
-      const pickBurnRange = (mode) => {
-        if (mode === 'custom') {
-          setBurnRange((prev) => Object.assign({}, prev, { mode, data: prev.mode === 'custom' ? prev.data : null, error: '' }));
-          return;
+      const renderBurnDown = () => {
+        const data = teamBrief.data;
+        if (!data || data.isTop !== true) return [];
+        const burn = burnRange.data;
+        const days = burn && Array.isArray(burn.days) ? burn.days : [];
+        const rangeLabel = burn ? String(burn.from || '').slice(5) + ' ~ ' + String(burn.to || '').slice(5) : '';
+        const hint = burnRange.loading ? '正在计算…' : rangeLabel ? '当天数量 · ' + rangeLabel : '当天数量';
+        if (!days.length) {
+          return [
+            {
+              key: 'burnBugs',
+              node: h(
+                'div',
+                { className: 'zt-burn-wrap' },
+                h('div', { className: 'zt-burn-head' }, h('h4', { className: 'zt-burn-title' }, '本周完成趋势')),
+                burnRange.error
+                  ? h('div', { className: 'zt-dash-error' }, '趋势图读取失败：' + burnRange.error)
+                  : h('div', { className: 'zt-burn-empty' }, burnRange.loading ? '正在计算趋势数据…' : '本周还没有数据'),
+              ),
+            },
+          ];
         }
-        const from = mode === 'this' ? burnRange.thisFrom : burnRange.lastFrom;
-        const to = mode === 'this' ? burnRange.thisTo : burnRange.lastTo;
-        setBurnRange((prev) => Object.assign({}, prev, { mode, from, to, data: null, error: '' }));
-        if (mode === 'this') loadBurn(from, to);
-      };
-
-      const setBurnDate = (side, value) => {
-        setBurnRange((prev) => {
-          const next = Object.assign({}, prev, { mode: 'custom' });
-          next[side] = value;
-          if (!next.from || !next.to || next.from > next.to) return Object.assign(next, { error: '' });
-          window.setTimeout(() => loadBurn(next.from, next.to), 0);
-          return Object.assign(next, { error: '' });
+        return BURN_SERIES.map((series) => {
+          const todayValue = Number(days[days.length - 1][series.key]) || 0;
+          return {
+            key: 'burn' + series.key.charAt(0).toUpperCase() + series.key.slice(1),
+            node: h(
+              'div',
+              { className: 'zt-ai-chart zt-burn-card' },
+              h(
+                'div',
+                { className: 'zt-ai-chart-head' },
+                h(
+                  'div',
+                  {},
+                  h('h4', { className: 'zt-ai-chart-title' }, series.title),
+                  h('p', { className: 'zt-ai-chart-hint' }, hint),
+                ),
+                h('span', { className: 'zt-burn-num' }, '今日 ' + todayValue),
+              ),
+              renderBurnChart(series, days),
+            ),
+          };
         });
       };
 
-      const renderBurnDown = () => {
+      const renderDoneLeaderboard = () => {
         const data = teamBrief.data;
         if (!data || data.isTop !== true) return null;
-        const burn = burnPickerValue();
-        const days = burn && Array.isArray(burn.days) ? burn.days : [];
-        const rangeLabel = burn ? String(burn.from || '').slice(5) + ' ~ ' + String(burn.to || '').slice(5) : '';
-        const hint = burnRange.loading ? '正在计算…' : rangeLabel ? '每天结束时的未关闭数 · ' + rangeLabel : '每天结束时的未关闭数';
-        const chips = [
-          { key: 'last', label: '上周' },
-          { key: 'this', label: '本周' },
-          { key: 'custom', label: '自定义' },
-        ];
+        const rows = Array.isArray(data.doneLeaderboard) ? data.doneLeaderboard : [];
+        const total = rows.reduce((sum, row) => sum + (Number(row.count) || 0), 0);
+        const medals = ['🥇', '🥈', '🥉'];
+        const medalLabels = ['金牌', '银牌', '铜牌'];
+        const now = new Date();
+        const todayText = now.getMonth() + 1 + ' 月 ' + now.getDate() + ' 日';
+        const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+          now.getDate(),
+        ).padStart(2, '0')}`;
         return h(
-          'div',
-          { className: 'zt-burn-wrap' },
+          'section',
+          { className: 'zt-rank-card', 'aria-label': '今日完成任务排行榜' },
           h(
             'div',
-            { className: 'zt-burn-head' },
-            h('h4', { className: 'zt-burn-title' }, '燃尽图'),
+            { className: 'zt-rank-head' },
             h(
               'div',
-              { className: 'zt-burn-tabs' },
-              chips.map((chip) =>
-                h(
-                  'button',
-                  {
-                    key: chip.key,
-                    type: 'button',
-                    className: 'zt-chip-btn zt-burn-tab' + (burnRange.mode === chip.key ? ' zt-burn-tab-active' : ''),
-                    onClick: () => pickBurnRange(chip.key),
-                  },
-                  chip.label,
-                ),
+              { className: 'zt-rank-heading' },
+              h('h3', { className: 'zt-rank-title' }, '今日完成任务排行榜'),
+              h(
+                'p',
+                { className: 'zt-rank-hint' },
+                todayText + ' · 团队今天共完成 ' + total + ' 个任务',
               ),
             ),
-            burnRange.mode === 'custom'
-              ? h(
-                  'div',
-                  { className: 'zt-burn-dates' },
-                  h('input', {
-                    type: 'date',
-                    className: 'zt-team-input zt-burn-date',
-                    value: burnRange.from,
-                    onChange: (event) => setBurnDate('from', event.target.value),
-                  }),
-                  h('span', { className: 'zt-burn-sep' }, '—'),
-                  h('input', {
-                    type: 'date',
-                    className: 'zt-team-input zt-burn-date',
-                    value: burnRange.to,
-                    onChange: (event) => setBurnDate('to', event.target.value),
-                  }),
-                )
-              : null,
+            h('span', { className: 'zt-rank-badge' }, '今日榜单'),
           ),
-          burnRange.error ? h('div', { className: 'zt-dash-error' }, '燃尽图读取失败：' + burnRange.error) : null,
-          days.length
+          rows.length
             ? h(
                 'div',
-                { className: 'zt-burn' },
-                BURN_SERIES.map((series) =>
-                  h(
+                { className: 'zt-rank-list' },
+                rows.map((row, index) => {
+                  const rank = index + 1;
+                  const top = rank <= 3;
+                  const name = String(row.name || '未指派');
+                  const count = Number(row.count) || 0;
+                  const account = String(row.account || '').trim();
+                  const openDoneTasks = () =>
+                    jumpFromBrief({
+                      kind: 'tasks-done-by',
+                      member: account,
+                      from: todayKey,
+                      to: todayKey,
+                    });
+                  return h(
                     'div',
-                    { className: 'zt-ai-chart zt-burn-card', key: series.key },
+                    {
+                      key: (row.account || 'name:' + name) + '-' + index,
+                      className: 'zt-rank-row' + (top ? ' zt-rank-row-top zt-rank-row-' + rank : ''),
+                      title: '第 ' + rank + ' 名 · ' + name + ' · 完成 ' + count + ' 个任务',
+                      role: 'button',
+                      tabIndex: 0,
+                      draggable: false,
+                      onClick: openDoneTasks,
+                      onKeyDown: (event) => {
+                        if (event.key !== 'Enter' && event.key !== ' ') return;
+                        event.preventDefault();
+                        openDoneTasks();
+                      },
+                    },
+                    top
+                      ? h(
+                          'span',
+                          { className: 'zt-rank-medal', role: 'img', 'aria-label': medalLabels[index] },
+                          medals[index],
+                        )
+                      : h('span', { className: 'zt-rank-num', 'aria-label': '第 ' + rank + ' 名' }, String(rank)),
+                    h('span', { className: 'zt-rank-avatar', 'aria-hidden': true }, name.slice(0, 1)),
+                    h('span', { className: 'zt-rank-name' }, name),
                     h(
-                      'div',
-                      { className: 'zt-ai-chart-head' },
-                      h(
-                        'div',
-                        {},
-                        h('h4', { className: 'zt-ai-chart-title' }, series.title),
-                        h('p', { className: 'zt-ai-chart-hint' }, hint),
-                      ),
-                      h(
-                        'span',
-                        { className: 'zt-burn-num' },
-                        String((burn.start && burn.start[series.key]) || 0) + ' → ' + String((burn.end && burn.end[series.key]) || 0),
-                      ),
+                      'span',
+                      { className: 'zt-rank-count-wrap' },
+                      h('strong', { className: 'zt-rank-count' }, String(count)),
+                      h('span', { className: 'zt-rank-unit' }, '个'),
                     ),
-                    renderBurnChart(series, days),
-                  ),
-                ),
+                  );
+                }),
               )
-            : h('div', { className: 'zt-burn-empty' }, burnRange.loading ? '正在计算燃尽数据…' : '这个区间还没有数据'),
+            : h('div', { className: 'zt-rank-empty' }, teamBrief.loading ? '正在统计今日完成情况…' : '暂无团队成员'),
         );
       };
 
@@ -10628,8 +11090,265 @@ window.__ModuleLoader__.load({
           { key: 'bug', label: '本周待完成的 BUG' },
           { key: 'task', label: '本周待完成的任务' },
         ];
-        const cardByKey = new Map(cards.map((card) => [card.key, card]));
-        const listByKey = new Map(lists.map((section) => [section.key, section]));
+        const myOpenTasks = (myTasks.tasks || []).filter((task) => {
+          if ((Number(task.parent) || 0) > 0) return false;
+          return task.status === 'wait' || task.status === 'doing';
+        });
+        const myTodayTasks = myOpenTasks
+          .filter((task) => task.deadline === todayKey)
+          .sort((a, b) => (a.status === 'doing' ? 0 : 1) - (b.status === 'doing' ? 0 : 1));
+        const myOverdueTasks = myOpenTasks
+          .filter((task) => /^\d{4}-\d{2}-\d{2}$/.test(String(task.deadline || '')) && task.deadline < todayKey)
+          .sort((a, b) => String(a.deadline || '').localeCompare(String(b.deadline || '')));
+        const daysOverdue = (deadline) => {
+          const parts = String(deadline || '').split('-').map(Number);
+          const now = new Date();
+          if (parts.length !== 3 || parts.some((value) => !Number.isFinite(value))) return 0;
+          return Math.max(
+            1,
+            Math.round(
+              (Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) -
+                Date.UTC(parts[0], parts[1] - 1, parts[2])) /
+                86400000,
+            ),
+          );
+        };
+        const myTasksLoading = myTasks.loading && !(myTasks.tasks || []).length;
+        const renderMyTaskRows = (items, emptyText, mode) =>
+          items.length
+            ? h(
+                'div',
+                { className: 'zt-mytask-list' },
+                items.map((task) =>
+                  h(
+                    'a',
+                    {
+                      key: mode + '-' + task.id,
+                      className: 'zt-mytask-row',
+                      href: baseUrl + task.url,
+                      target: '_blank',
+                      rel: 'noreferrer noopener',
+                      draggable: false,
+                      title: (task.title || '') + (task.deadline ? '（截止 ' + task.deadline + '）' : '') + ' · 在禅道打开',
+                    },
+                    h(
+                      'span',
+                      { className: 'zt-mytask-status zt-mytask-status-' + (task.status === 'doing' ? 'doing' : 'wait') },
+                      task.status === 'doing' ? '进行中' : '未开始',
+                    ),
+                    h('span', { className: 'zt-mytask-row-title' }, task.title || '（无标题）'),
+                    h(
+                      'span',
+                      { className: 'zt-mytask-row-meta' },
+                      mode === 'overdue' ? '延期 ' + daysOverdue(task.deadline) + ' 天' : task.executionName || '',
+                    ),
+                  ),
+                ),
+              )
+            : h('div', { className: 'zt-mytask-empty' }, emptyText);
+        const renderMyTaskCard = (mode, title, items, emptyText) =>
+          h(
+            'div',
+            { className: 'zt-mytask-card zt-mytask-card-' + mode },
+            h(
+              'div',
+              { className: 'zt-mytask-head' },
+              h(
+                'div',
+                {},
+                h('div', { className: 'zt-mytask-title' }, title),
+              ),
+              h('div', { className: 'zt-mytask-count' + (items.length ? '' : ' is-zero') }, String(items.length)),
+            ),
+            renderMyTaskRows(items, emptyText, mode),
+          );
+        const renderSummaryCard = (card) => {
+          const count = overdueCount(card.key);
+          return h(
+            'div',
+            { className: 'zt-dash-card zt-dash-card-' + card.key },
+            h('div', { className: 'zt-dash-card-label' }, card.label),
+            count ? h('span', { className: 'zt-dash-overdue-badge' }, '延期 ' + count) : null,
+            h('div', { className: 'zt-dash-card-count' }, String((data.totals && data.totals[card.key]) || 0)),
+            h('div', { className: 'zt-dash-card-meta' }, '本周待完成'),
+          );
+        };
+        const renderListSection = (section) => {
+          const rows = (data.lists && data.lists[section.key]) || [];
+          return h(
+            'div',
+            { className: 'zt-dash-list' },
+            h(
+              'div',
+              { className: 'zt-dash-list-head zt-dash-list-head-' + section.key },
+              h('span', { className: 'zt-dash-grip', 'aria-hidden': true }),
+              h('span', { className: 'zt-dash-list-label' }, section.label),
+              h('span', { className: 'zt-dash-list-count' }, String(rows.length)),
+            ),
+            h(
+              'div',
+              { className: 'zt-dash-list-body' },
+              rows.length
+                ? rows.map((item) =>
+                    h(
+                      'a',
+                      {
+                        key: section.key + '-' + item.id,
+                        className: 'zt-dash-row',
+                        href: baseUrl + item.url,
+                        target: '_blank',
+                        rel: 'noreferrer noopener',
+                        title: '在禅道打开',
+                        draggable: false,
+                      },
+                      h('span', { className: 'zt-dash-row-dot zt-dash-dot-' + section.key, 'aria-hidden': true }),
+                      isOverdue(item) ? h('span', { className: 'zt-dash-row-overdue' }, '延期') : null,
+                      h('span', { className: 'zt-dash-row-title' }, item.title),
+                      h(
+                        'span',
+                        { className: 'zt-dash-row-date' },
+                        (() => {
+                          const value = String(item.deadline || '');
+                          const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+                          if (!match) return value || '—';
+                          return match[1] === String(new Date().getFullYear()) ? match[2] + '-' + match[3] : value;
+                        })(),
+                      ),
+                    ),
+                  )
+                : h('div', { className: 'zt-dash-empty' }, '暂无'),
+            ),
+          );
+        };
+        const widgetNodes = new Map();
+        const leaderboardNode = renderDoneLeaderboard();
+        if (leaderboardNode) widgetNodes.set('doneRank', leaderboardNode);
+        widgetNodes.set(
+          'myTasksToday',
+          renderMyTaskCard(
+            'today',
+            '今日任务',
+            myTodayTasks,
+            myTasksLoading ? '正在读取任务…' : '今天没有到期任务',
+          ),
+        );
+        widgetNodes.set(
+          'myTasksOverdue',
+          renderMyTaskCard(
+            'overdue',
+            '延期任务',
+            myOverdueTasks,
+            myTasksLoading ? '正在读取任务…' : '没有延期任务',
+          ),
+        );
+        renderBriefCharts().forEach((item) => widgetNodes.set(item.key, item.node));
+        const workloadNode = renderWorkload();
+        if (workloadNode) widgetNodes.set('workload', workloadNode);
+        renderBurnDown().forEach((item) => widgetNodes.set(item.key, item.node));
+        if (data) {
+          cards.forEach((card) => {
+            const widgetKey = 'summary' + card.key.charAt(0).toUpperCase() + card.key.slice(1);
+            widgetNodes.set(widgetKey, renderSummaryCard(card));
+          });
+          lists.forEach((section) => {
+            const widgetKey = 'list' + section.key.charAt(0).toUpperCase() + section.key.slice(1);
+            widgetNodes.set(widgetKey, renderListSection(section));
+          });
+        }
+        const hiddenWidgets = new Set(dashWidgetHidden);
+        const visibleWidgets = dashWidgetOrder
+          .filter((key) => !hiddenWidgets.has(key))
+          .map((key) => ({ key, node: widgetNodes.get(key) }))
+          .filter((item) => item.node);
+        const widgetFlow = h(
+          'div',
+          { className: 'zt-dash-flow' },
+          visibleWidgets.map((item) => {
+            const savedSize = dashWidgetSizes[item.key] || {};
+            const widthCols = clampDashCols(savedSize.cols, DASH_WIDGET_SPANS[item.key] || 6);
+            const height = Number(savedSize.height) > 0 ? clampDashHeight(savedSize.height, 0) : 0;
+            return h(
+              'div',
+              {
+                key: item.key,
+                draggable: true,
+                title: '拖动调整卡片位置',
+                onDragStart: beginDashDrag('widgets', item.key),
+                onDragOver: dragOverDash('widgets', item.key),
+                onDrop: dropDash('widgets', item.key),
+                onDragEnd: endDashDrag,
+                style: { gridColumn: 'span ' + widthCols, height: height ? height + 'px' : undefined },
+                className:
+                  'zt-dash-widget' +
+                  (height ? ' zt-dash-widget-sized' : '') +
+                  (dashResizing === item.key ? ' zt-dash-resizing' : '') +
+                  (dashDrag && dashDrag.group === 'widgets' && dashDrag.key === item.key ? ' zt-dash-dragging' : '') +
+                  dashDropClass('widgets', item.key),
+              },
+              item.node,
+              h('button', {
+                type: 'button',
+                className: 'zt-dash-resize-handle',
+                title: '拖动调整卡片大小（最小 2 栏 / 120px，最大 6 栏 / 900px）',
+                'aria-label': '拖动调整卡片大小',
+                draggable: false,
+                onPointerDown: beginDashResize(item.key),
+                onDragStart: (event) => event.preventDefault(),
+                onClick: (event) => event.stopPropagation(),
+              }),
+              renderDashCardMenu(item.key),
+            );
+          }),
+        );
+        const settingsButton =
+          h(
+            'div',
+            { className: 'zt-dash-settings-wrap' },
+            h(
+              'button',
+              {
+                className: 'zt-icon-btn',
+                type: 'button',
+                title: '卡片设置',
+                'aria-label': '卡片设置',
+                'aria-expanded': dashSettingsOpen ? 'true' : 'false',
+                onClick: () => setDashSettingsOpen((open) => !open),
+              },
+              h(GlyphIcon, { name: 'settings', size: 16 }),
+            ),
+            dashSettingsOpen
+              ? h(
+                  'div',
+                  { className: 'zt-dash-settings-pop', role: 'dialog', 'aria-label': '仪表盘卡片设置' },
+                  h('div', { className: 'zt-dash-settings-head' }, '显示卡片'),
+                  h(
+                    'div',
+                    { className: 'zt-dash-settings-list' },
+                    DASH_WIDGET_DEFAULTS.map((key) =>
+                      h(
+                        'label',
+                        { key, className: 'zt-dash-settings-item' },
+                        h('input', {
+                          type: 'checkbox',
+                          checked: !hiddenWidgets.has(key),
+                          onChange: (event) => toggleDashWidget(key, event.target.checked),
+                        }),
+                        h('span', {}, DASH_WIDGET_LABELS[key] || key),
+                      ),
+                    ),
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'zt-dash-settings-reset',
+                      onClick: resetDashLayout,
+                    },
+                    '恢复默认',
+                  )
+                )
+              : null,
+          );
         return h(
           'div',
           { className: 'zt-dash-inner' },
@@ -10648,131 +11367,35 @@ window.__ModuleLoader__.load({
               ),
             ),
             h(
-              'button',
-              {
-                className: 'zt-icon-btn' + (dashboard.loading ? ' zt-spinning' : ''),
-                type: 'button',
-                title: '刷新仪表盘',
-                'aria-label': '刷新仪表盘',
-                disabled: dashboard.loading,
-                onClick: () => {
-                  loadDashboard(true);
-                  loadMyTasks(true);
-                  loadTeamBrief(true);
-                  if (burnRange.mode !== 'last') loadBurn(burnRange.from, burnRange.to);
+              'div',
+              { className: 'zt-dash-actions' },
+              settingsButton,
+              h(
+                'button',
+                {
+                  className: 'zt-icon-btn' + (dashboard.loading ? ' zt-spinning' : ''),
+                  type: 'button',
+                  title: '刷新仪表盘',
+                  'aria-label': '刷新仪表盘',
+                  disabled: dashboard.loading,
+                  onClick: () => {
+                    loadDashboard(true);
+                    loadMyTasks(true);
+                    loadTeamBrief(true);
+                    loadBurn(burnRange.from, burnRange.to);
+                  },
                 },
-              },
-              h(GlyphIcon, { name: 'refresh', size: 16 }),
+                h(GlyphIcon, { name: 'refresh', size: 16 }),
+              ),
             ),
           ),
           renderAssistantHero(),
-          renderBriefCharts(),
-          renderWorkload(),
-          renderBurnDown(),
+          myTasks.error ? h('div', { className: 'zt-dash-error' }, '任务读取失败：' + myTasks.error) : null,
+          visibleWidgets.length
+            ? widgetFlow
+            : h('div', { className: 'zt-dash-loading' }, '卡片已全部隐藏，可在右上角设置中重新显示'),
           dashboard.error ? h('div', { className: 'zt-dash-error' }, '加载失败：' + dashboard.error) : null,
           !data && dashboard.loading ? h('div', { className: 'zt-dash-loading' }, '正在统计本周待办…') : null,
-          data
-            ? h(
-                'div',
-                { className: 'zt-dash-cards' },
-                dashCardOrder.map((key) => {
-                  const card = cardByKey.get(key);
-                  if (!card) return null;
-                  return h(
-                    'div',
-                    {
-                      key: card.key,
-                      draggable: true,
-                      title: '拖动调整卡片位置',
-                      onDragStart: beginDashDrag('cards', card.key),
-                      onDragOver: dragOverDash('cards', card.key),
-                      onDrop: dropDash('cards', card.key),
-                      onDragEnd: endDashDrag,
-                      className:
-                        'zt-dash-card zt-dash-card-' +
-                        card.key +
-                        (dashDrag && dashDrag.group === 'cards' && dashDrag.key === card.key ? ' zt-dash-dragging' : '') +
-                        dashDropClass('cards', card.key),
-                    },
-                    h('div', { className: 'zt-dash-card-label' }, card.label),
-                    overdueCount(card.key)
-                      ? h('span', { className: 'zt-dash-overdue-badge' }, '延期 ' + overdueCount(card.key))
-                      : null,
-                    h('div', { className: 'zt-dash-card-count' }, String((data.totals && data.totals[card.key]) || 0)),
-                    h('div', { className: 'zt-dash-card-meta' }, '本周待完成'),
-                  );
-                }),
-              )
-            : null,
-          data
-            ? h(
-                'div',
-                { className: 'zt-dash-lists' },
-                dashListOrder.map((key) => {
-                  const section = listByKey.get(key);
-                  if (!section) return null;
-                  const rows = (data.lists && data.lists[section.key]) || [];
-                  return h(
-                    'div',
-                    {
-                      key: section.key,
-                      draggable: true,
-                      title: '拖动调整卡片位置',
-                      onDragStart: beginDashDrag('lists', section.key),
-                      onDragEnd: endDashDrag,
-                      className:
-                        'zt-dash-list' +
-                        (dashDrag && dashDrag.group === 'lists' && dashDrag.key === section.key ? ' zt-dash-dragging' : '') +
-                        dashDropClass('lists', section.key),
-                      onDragOver: dragOverDash('lists', section.key),
-                      onDrop: dropDash('lists', section.key),
-                    },
-                    h(
-                      'div',
-                      {
-                        className: 'zt-dash-list-head zt-dash-list-head-' + section.key,
-                      },
-                      h('span', { className: 'zt-dash-grip', 'aria-hidden': true }),
-                      h('span', { className: 'zt-dash-list-label' }, section.label),
-                      h('span', { className: 'zt-dash-list-count' }, String(rows.length)),
-                    ),
-                    h(
-                      'div',
-                      { className: 'zt-dash-list-body' },
-                      rows.length
-                        ? rows.map((item) =>
-                            h(
-                              'a',
-                              {
-                                key: section.key + '-' + item.id,
-                                className: 'zt-dash-row',
-                                href: baseUrl + item.url,
-                                target: '_blank',
-                                rel: 'noreferrer noopener',
-                                title: '在禅道打开',
-                                draggable: false,
-                              },
-                              h('span', { className: 'zt-dash-row-dot zt-dash-dot-' + section.key, 'aria-hidden': true }),
-                              isOverdue(item) ? h('span', { className: 'zt-dash-row-overdue' }, '延期') : null,
-                              h('span', { className: 'zt-dash-row-title' }, item.title),
-                              h(
-                                'span',
-                                { className: 'zt-dash-row-date' },
-                                (() => {
-                                  const value = String(item.deadline || '');
-                                  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-                                  if (!match) return value || '—';
-                                  return match[1] === String(new Date().getFullYear()) ? match[2] + '-' + match[3] : value;
-                                })(),
-                              ),
-                            ),
-                          )
-                        : h('div', { className: 'zt-dash-empty' }, '暂无'),
-                    ),
-                  );
-                }),
-              )
-            : null,
         );
       };
 
@@ -10958,10 +11581,11 @@ window.__ModuleLoader__.load({
       // 只能逐个下拉框清空。这里统一给一个显眼的「返回」入口：清空全部筛选条件回到默认列表。
       const teamFilterIsActive = (activeTab) => {
         const filters = activeTab === 'closed' ? closedFilters : teamFilters;
+        const hasValue = (value) => (Array.isArray(value) ? value.length > 0 : Boolean(value));
         return !!(
-          filters.member ||
-          filters.execution ||
-          filters.status ||
+          hasValue(filters.member) ||
+          hasValue(filters.execution) ||
+          hasValue(filters.status) ||
           filters.start ||
           filters.end ||
           String(filters.q || '').trim()
@@ -10969,13 +11593,13 @@ window.__ModuleLoader__.load({
       };
       const clearTeamFilters = (activeTab) => {
         if (activeTab === 'closed') {
-          const next = { member: '', execution: '', start: '', end: '', q: '' };
+          const next = { member: [], execution: [], start: '', end: '', q: '' };
           setClosedFilters(next);
           setClosedPage(1);
           loadTeamTasks(false, { tab: 'closed', filters: next, page: 1, sort: closedSort, pageSize: closedPageSize });
           return;
         }
-        const next = { member: '', execution: '', status: '', start: '', end: '', q: '' };
+        const next = { member: [], execution: [], status: [], start: '', end: '', q: '' };
         setTeamFilters(next);
         setTeamPage(1);
         loadTeamTasks(false, { tab: 'open', filters: next, page: 1, sort: teamSort, pageSize: teamPageSize });
@@ -11009,8 +11633,8 @@ window.__ModuleLoader__.load({
       const backFromTaskList = (activeTab) => {
         if (jumpReturnRef.current) {
           backToOrigin(() => {
-            setTeamFilters({ member: '', execution: '', status: '', start: '', end: '', q: '' });
-            setClosedFilters({ member: '', execution: '', start: '', end: '', q: '' });
+            setTeamFilters({ member: [], execution: [], status: [], start: '', end: '', q: '' });
+            setClosedFilters({ member: [], execution: [], start: '', end: '', q: '' });
           });
           return;
         }
@@ -11021,7 +11645,10 @@ window.__ModuleLoader__.load({
         const now = new Date();
         const key = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
         const activeFilters = activeTab === 'closed' ? closedFilters : teamFilters;
-        const executionId = activeFilters.execution || (selection && selection.executionId) || '';
+        const executionId =
+          (Array.isArray(activeFilters.execution) ? activeFilters.execution[0] : activeFilters.execution) ||
+          (selection && selection.executionId) ||
+          '';
         openTaskModal(key, executionId);
       };
 
@@ -11329,7 +11956,7 @@ window.__ModuleLoader__.load({
                           className: 'zt-team-card-metric',
                           type: 'button',
                           title: '筛选 ' + entry.label + ' 已关闭的任务',
-                          onClick: () => patchFilters({ member: entry.key }),
+                          onClick: () => patchFilters({ member: [entry.key] }),
                         },
                         h('span', { className: 'zt-team-card-value zt-team-card-value-done' }, String(entry.count)),
                         h('span', { className: 'zt-team-card-label' }, '已关闭'),
@@ -11356,32 +11983,27 @@ window.__ModuleLoader__.load({
             h('button', { className: 'zt-chip-btn' + (isTodayActive ? ' zt-chip-btn-active' : ''), type: 'button', onClick: () => patchFilters({ start: todayKey, end: todayKey }) }, '今天'),
             h('button', { className: 'zt-chip-btn' + (isWeekActive ? ' zt-chip-btn-active' : ''), type: 'button', onClick: () => patchFilters({ start: weekRange.start, end: weekRange.end }) }, '本周'),
             h('button', { className: 'zt-chip-btn' + (isMonthActive ? ' zt-chip-btn-active' : ''), type: 'button', onClick: () => patchFilters({ start: monthRange.start, end: monthRange.end }) }, '本月'),
-            h(
-              'select',
-              {
-                className: 'zt-team-input zt-team-select zt-team-execution-select',
-                value: closedFilters.execution,
-                onChange: (event) => patchFilters({ execution: event.target.value }),
-                title: '按所属迭代筛选',
-              },
-              h('option', { value: '' }, '全部迭代'),
-              (teamTasks.executions || []).map((execution) =>
-                h('option', { key: execution.id, value: execution.id }, execution.label),
-              ),
-            ),
-            h(
-              'select',
-              { className: 'zt-team-input zt-team-select', value: closedFilters.member, onChange: (event) => patchFilters({ member: event.target.value }) },
-              h('option', { value: '' }, '全部解决人'),
-              cards.map((entry) => h('option', { key: entry.key, value: entry.key }, entry.label)),
-            ),
+            h(MultiFilterSelect, {
+              value: closedFilters.execution,
+              options: (teamTasks.executions || []).map((execution) => ({ value: String(execution.id), label: execution.label })),
+              allLabel: '全部迭代',
+              title: '按所属迭代筛选',
+              onChange: (value) => patchFilters({ execution: value }),
+            }),
+            h(MultiFilterSelect, {
+              value: closedFilters.member,
+              options: cards.map((entry) => ({ value: String(entry.key), label: entry.label })),
+              allLabel: '全部解决人',
+              title: '按解决人筛选',
+              onChange: (value) => patchFilters({ member: value }),
+            }),
             h('input', {
               className: 'zt-team-input zt-team-search',
               placeholder: '搜索任务名称',
               value: closedFilters.q,
               onChange: (event) => patchFilters({ q: event.target.value }),
             }),
-            h('button', { className: 'zt-chip-btn zt-chip-btn-primary', type: 'button', onClick: () => patchFilters({ member: '', execution: '', start: '', end: '', q: '' }) }, '清除筛选'),
+            h('button', { className: 'zt-chip-btn zt-chip-btn-primary', type: 'button', onClick: () => patchFilters({ member: [], execution: [], start: '', end: '', q: '' }) }, '清除筛选'),
           ),
           renderTeamBulkBar(),
           h(
@@ -11609,6 +12231,15 @@ window.__ModuleLoader__.load({
         const isMonthActive = teamFilters.start === monthRange.start && teamFilters.end === monthRange.end;
         const todayKey = isoDate(new Date());
         const isTodayActive = teamFilters.start === todayKey && teamFilters.end === todayKey;
+        const teamDoneSelected = Array.isArray(teamFilters.status) && teamFilters.status.includes('__done__');
+        const teamStatusOptions = [
+          { value: '__todo__', label: '待办（未开始/进行中）' },
+          { value: '__overdue__', label: '延期（未开始/进行中）' },
+          { value: '__today__', label: '今天到期（未开始/进行中）' },
+          { value: '__due__', label: '今天要做的（含已过期，未开始/进行中）' },
+          { value: '__done__', label: '已完成' },
+          { value: '__todayDone__', label: '今天解决（已完成）' },
+        ].concat(['wait', 'doing', 'done', 'pause', 'cancel'].map((key) => ({ value: key, label: { wait: '未开始', doing: '进行中', done: '已完成', pause: '已暂停', cancel: '已取消' }[key] })));
         const exportRows = async () => {
           if (teamExporting) return;
           setTeamExporting(true);
@@ -11685,7 +12316,7 @@ window.__ModuleLoader__.load({
                             className: 'zt-team-card-metric',
                             type: 'button',
                             title: '筛选 ' + entry.label + ' 待办的任务',
-                            onClick: () => patchFilters({ member: entry.key, status: '__todo__' }),
+                            onClick: () => patchFilters({ member: [entry.key], status: ['__todo__'] }),
                           },
                           h('span', { className: 'zt-team-card-value zt-team-card-value-todo' + (Number(entry.todo) === 0 ? ' zt-team-card-value-zero' : '') }, String(entry.todo)),
                           h('span', { className: 'zt-team-card-label' }, '待办'),
@@ -11696,7 +12327,7 @@ window.__ModuleLoader__.load({
                             className: 'zt-team-card-metric',
                             type: 'button',
                             title: '筛选 ' + entry.label + ' 延期的任务',
-                            onClick: () => patchFilters({ member: entry.key, status: '__overdue__', start: '', end: '' }),
+                            onClick: () => patchFilters({ member: [entry.key], status: ['__overdue__'], start: '', end: '' }),
                           },
                           h('span', { className: 'zt-team-card-value zt-team-card-value-overdue' + (Number(entry.overdue || 0) === 0 ? ' zt-team-card-value-zero' : '') }, String(entry.overdue || 0)),
                           h('span', { className: 'zt-team-card-label' }, '延期'),
@@ -11707,7 +12338,7 @@ window.__ModuleLoader__.load({
                             className: 'zt-team-card-metric',
                             type: 'button',
                             title: '筛选 ' + entry.label + ' 今天到期的任务',
-                            onClick: () => patchFilters({ member: entry.key, status: '__today__', start: '', end: '' }),
+                            onClick: () => patchFilters({ member: [entry.key], status: ['__today__'], start: '', end: '' }),
                           },
                           h('span', { className: 'zt-team-card-value zt-team-card-value-today' + (Number(entry.today || 0) === 0 ? ' zt-team-card-value-zero' : '') }, String(entry.today || 0)),
                           h('span', { className: 'zt-team-card-label' }, '今天待办'),
@@ -11718,7 +12349,7 @@ window.__ModuleLoader__.load({
                             className: 'zt-team-card-metric',
                             type: 'button',
                             title: '筛选 ' + entry.label + ' 今天完成的任务',
-                            onClick: () => patchFilters({ member: entry.key, status: '__todayDone__', start: '', end: '' }),
+                            onClick: () => patchFilters({ member: [entry.key], status: ['__todayDone__'], start: '', end: '' }),
                           },
                           h('span', { className: 'zt-team-card-value zt-team-card-value-today-done' + (Number(entry.todayDone || 0) === 0 ? ' zt-team-card-value-zero' : '') }, String(entry.todayDone || 0)),
                           h('span', { className: 'zt-team-card-label' }, '今天解决'),
@@ -11729,7 +12360,7 @@ window.__ModuleLoader__.load({
                             className: 'zt-team-card-metric',
                             type: 'button',
                             title: '筛选 ' + entry.label + ' 已完成的任务',
-                            onClick: () => patchFilters({ member: entry.key, status: '__done__' }),
+                            onClick: () => patchFilters({ member: [entry.key], status: ['__done__'] }),
                           },
                           h('span', { className: 'zt-team-card-value zt-team-card-value-done' }, String(entry.finished)),
                           h('span', { className: 'zt-team-card-label' }, '已完成'),
@@ -11743,7 +12374,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'zt-team-filters' },
-            h('span', { className: 'zt-team-filter-label' }, teamFilters.status === '__done__' ? '解决日期' : '截止日期'),
+            h('span', { className: 'zt-team-filter-label' }, teamDoneSelected ? '解决日期' : '截止日期'),
             renderTeamRange({
               start: teamFilters.start,
               end: teamFilters.end,
@@ -11751,52 +12382,40 @@ window.__ModuleLoader__.load({
               endRef: teamEndPickerRef,
               onStart: (value) => patchFilters({ start: value }),
               onEnd: (value) => patchFilters({ end: value }),
-              ariaStart: (teamFilters.status === '__done__' ? '解决日期' : '截止日期') + '开始',
-              ariaEnd: (teamFilters.status === '__done__' ? '解决日期' : '截止日期') + '结束',
+              ariaStart: (teamDoneSelected ? '解决日期' : '截止日期') + '开始',
+              ariaEnd: (teamDoneSelected ? '解决日期' : '截止日期') + '结束',
             }),
             h('button', { className: 'zt-chip-btn' + (isTodayActive ? ' zt-chip-btn-active' : ''), type: 'button', onClick: () => patchFilters({ start: todayKey, end: todayKey }) }, '今天'),
             h('button', { className: 'zt-chip-btn' + (isWeekActive ? ' zt-chip-btn-active' : ''), type: 'button', onClick: () => patchFilters({ start: weekRange.start, end: weekRange.end }) }, '本周'),
             h('button', { className: 'zt-chip-btn' + (isMonthActive ? ' zt-chip-btn-active' : ''), type: 'button', onClick: () => patchFilters({ start: monthRange.start, end: monthRange.end }) }, '本月'),
-            h(
-              'select',
-              {
-                className: 'zt-team-input zt-team-select zt-team-execution-select',
-                value: teamFilters.execution,
-                onChange: (event) => patchFilters({ execution: event.target.value }),
-                title: '按所属迭代筛选',
-              },
-              h('option', { value: '' }, '全部迭代'),
-              (teamTasks.executions || []).map((execution) =>
-                h('option', { key: execution.id, value: execution.id }, execution.label),
-              ),
-            ),
-            h(
-              'select',
-              { className: 'zt-team-input zt-team-select', value: teamFilters.member, onChange: (event) => patchFilters({ member: event.target.value }) },
-              h('option', { value: '' }, '全部成员'),
-              (teamTasks.members || []).map((member) => h('option', { key: member.account || member.label, value: member.account || member.label }, member.label)),
-            ),
-            h(
-              'select',
-              { className: 'zt-team-input zt-team-select', value: teamFilters.status, onChange: (event) => patchFilters({ status: event.target.value }) },
-              h('option', { value: '' }, '全部状态'),
-              h('option', { value: '__todo__' }, '待办（未开始/进行中）'),
-              h('option', { value: '__overdue__' }, '延期（未开始/进行中）'),
-              h('option', { value: '__today__' }, '今天到期（未开始/进行中）'),
-              h('option', { value: '__due__' }, '今天要做的（含已过期，未开始/进行中）'),
-              h('option', { value: '__done__' }, '已完成'),
-              h('option', { value: '__todayDone__' }, '今天解决（已完成）'),
-              ['wait', 'doing', 'done', 'pause', 'cancel'].map((key) =>
-                h('option', { key, value: key }, { wait: '未开始', doing: '进行中', done: '已完成', pause: '已暂停', cancel: '已取消' }[key]),
-              ),
-            ),
+            h(MultiFilterSelect, {
+              value: teamFilters.execution,
+              options: (teamTasks.executions || []).map((execution) => ({ value: String(execution.id), label: execution.label })),
+              allLabel: '全部迭代',
+              title: '按所属迭代筛选',
+              onChange: (value) => patchFilters({ execution: value }),
+            }),
+            h(MultiFilterSelect, {
+              value: teamFilters.member,
+              options: (teamTasks.members || []).map((member) => ({ value: String(member.account || member.label), label: member.label })),
+              allLabel: '全部成员',
+              title: '按成员筛选',
+              onChange: (value) => patchFilters({ member: value }),
+            }),
+            h(MultiFilterSelect, {
+              value: teamFilters.status,
+              options: teamStatusOptions,
+              allLabel: '全部状态',
+              title: '按状态筛选',
+              onChange: (value) => patchFilters({ status: value }),
+            }),
             h('input', {
               className: 'zt-team-input zt-team-search',
               placeholder: '搜索任务名称',
               value: teamFilters.q,
               onChange: (event) => patchFilters({ q: event.target.value }),
             }),
-            h('button', { className: 'zt-chip-btn zt-chip-btn-primary', type: 'button', onClick: () => patchFilters({ member: '', execution: '', status: '', start: '', end: '', q: '' }) }, '清除筛选'),
+            h('button', { className: 'zt-chip-btn zt-chip-btn-primary', type: 'button', onClick: () => patchFilters({ member: [], execution: [], status: [], start: '', end: '', q: '' }) }, '清除筛选'),
           ),
           renderTeamBulkBar(),
           h(
@@ -12155,12 +12774,17 @@ window.__ModuleLoader__.load({
         // 禅道「由谁解决」里的时间就是 resolvedDate，不要再掺 closedDate。
         const resolvedOf = (item) => String(item.resolvedDate || '');
         const needle = String(bugFilters.q || '').trim().toLowerCase();
+        const bugStatusFilter = Array.isArray(bugFilters.status) ? bugFilters.status.map(String) : bugFilters.status ? [String(bugFilters.status)] : [];
+        const bugMemberFilter = Array.isArray(bugFilters.member) ? bugFilters.member.map(String) : bugFilters.member ? [String(bugFilters.member)] : [];
+        const bugExecFilter = Array.isArray(bugFilters.execution) ? bugFilters.execution.map(String) : bugFilters.execution ? [String(bugFilters.execution)] : [];
         const filtered = bugs.filter((item) => {
-          if (bugFilters.status && String(item.status || '') !== bugFilters.status) return false;
-          if (bugFilters.member === '__none__') {
-            if (bugOwner(item).account) return false;
-          } else if (bugFilters.member && bugOwner(item).account !== bugFilters.member) return false;
-          if (bugFilters.execution && String(item.executionId || '') !== bugFilters.execution) return false;
+          if (bugStatusFilter.length && !bugStatusFilter.includes(String(item.status || ''))) return false;
+          const ownerAccount = bugOwner(item).account;
+          if (bugMemberFilter.length) {
+            const hit = bugMemberFilter.includes(ownerAccount) || (bugMemberFilter.includes('__none__') && !ownerAccount);
+            if (!hit) return false;
+          }
+          if (bugExecFilter.length && !bugExecFilter.includes(String(item.executionId || ''))) return false;
           if (bugFilters.resolvedFrom || bugFilters.resolvedTo) {
             const day = resolvedOf(item);
             if (!day) return false;
@@ -12267,7 +12891,7 @@ window.__ModuleLoader__.load({
             }),
           );
         const hasFilter =
-          Boolean(bugFilters.status || bugFilters.member || bugFilters.execution || bugFilters.resolvedFrom || bugFilters.resolvedTo) ||
+          Boolean(bugStatusFilter.length || bugMemberFilter.length || bugExecFilter.length || bugFilters.resolvedFrom || bugFilters.resolvedTo) ||
           Boolean(String(bugFilters.q || '').trim());
         return h(
           'div',
@@ -12285,7 +12909,7 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'zt-req-count' }, '共 ' + bugs.length + ' 条 BUG' + (hasFilter ? '（当前 ' + filtered.length + ' 条）' : '')),
               ),
               renderJumpBack(() => {
-                setBugFilters({ status: '', member: '', execution: '', resolvedFrom: '', resolvedTo: '', q: '' });
+                setBugFilters({ status: [], member: [], execution: [], resolvedFrom: '', resolvedTo: '', q: '' });
                 setBugPage(1);
               }),
             ),
@@ -12297,9 +12921,8 @@ window.__ModuleLoader__.load({
                 {
                   className: 'zt-icon-btn' + (teamBugs.loading ? ' zt-spinning' : ''),
                   type: 'button',
-                  title: '刷新 BUG',
-                  disabled: teamBugs.loading,
-                  onClick: () => loadTeamBugs(true),
+                  title: teamBugs.loading ? '刷新中…' : '刷新 BUG',
+                  onClick: () => loadTeamBugs(true, true),
                 },
                 h(GlyphIcon, { name: 'refresh', size: 16 }),
               ),
@@ -12332,7 +12955,7 @@ window.__ModuleLoader__.load({
                             className: 'zt-team-card-metric',
                             type: 'button',
                             title: '筛选 ' + entry.label + ' 激活的 BUG',
-                            onClick: () => patchFilters({ member: entry.key, status: 'active' }),
+                            onClick: () => patchFilters({ member: [entry.key], status: ['active'] }),
                           },
                           h('span', { className: 'zt-team-card-value zt-team-card-value-todo' + (Number(entry.active) === 0 ? ' zt-team-card-value-zero' : '') }, String(entry.active)),
                           h('span', { className: 'zt-team-card-label' }, '激活'),
@@ -12343,7 +12966,7 @@ window.__ModuleLoader__.load({
                             className: 'zt-team-card-metric',
                             type: 'button',
                             title: '筛选 ' + entry.label + ' 已解决的 BUG',
-                            onClick: () => patchFilters({ member: entry.key, status: 'resolved' }),
+                            onClick: () => patchFilters({ member: [entry.key], status: ['resolved'] }),
                           },
                           h('span', { className: 'zt-team-card-value zt-team-card-value-today' + (Number(entry.resolved) === 0 ? ' zt-team-card-value-zero' : '') }, String(entry.resolved)),
                           h('span', { className: 'zt-team-card-label' }, '已解决'),
@@ -12354,7 +12977,7 @@ window.__ModuleLoader__.load({
                             className: 'zt-team-card-metric',
                             type: 'button',
                             title: '筛选 ' + entry.label + ' 已关闭的 BUG',
-                            onClick: () => patchFilters({ member: entry.key, status: 'closed' }),
+                            onClick: () => patchFilters({ member: [entry.key], status: ['closed'] }),
                           },
                           h('span', { className: 'zt-team-card-value zt-team-card-value-done' + (Number(entry.closed) === 0 ? ' zt-team-card-value-zero' : '') }, String(entry.closed)),
                           h('span', { className: 'zt-team-card-label' }, '已关闭'),
@@ -12368,40 +12991,27 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'zt-team-filters' },
-            h(
-              'select',
-              {
-                className: 'zt-team-input zt-team-select zt-team-execution-select',
-                value: bugFilters.execution,
-                onChange: (event) => patchFilters({ execution: event.target.value }),
-                title: '按所属迭代筛选',
-              },
-              h('option', { value: '' }, '全部迭代'),
-              executions.map((execution) => h('option', { key: execution.id, value: execution.id }, execution.label)),
-            ),
-            h(
-              'select',
-              {
-                className: 'zt-team-input zt-team-select',
-                value: bugFilters.member,
-                onChange: (event) => patchFilters({ member: event.target.value }),
-                title: '按指派人筛选',
-              },
-              h('option', { value: '' }, '全部成员'),
-              members.map((member) =>
-                h('option', { key: member.account || 'none', value: member.account || '__none__' }, member.label),
-              ),
-            ),
-            h(
-              'select',
-              {
-                className: 'zt-team-input zt-team-select',
-                value: bugFilters.status,
-                onChange: (event) => patchFilters({ status: event.target.value }),
-                title: '按状态筛选',
-              },
-              BUG_STATUS_OPTIONS.map((option) => h('option', { key: option.value, value: option.value }, option.label)),
-            ),
+            h(MultiFilterSelect, {
+              value: bugFilters.execution,
+              options: executions.map((execution) => ({ value: String(execution.id), label: execution.label })),
+              allLabel: '全部迭代',
+              title: '按所属迭代筛选',
+              onChange: (value) => patchFilters({ execution: value }),
+            }),
+            h(MultiFilterSelect, {
+              value: bugFilters.member,
+              options: members.map((member) => ({ value: String(member.account || '__none__'), label: member.label })),
+              allLabel: '全部成员',
+              title: '按指派人筛选',
+              onChange: (value) => patchFilters({ member: value }),
+            }),
+            h(MultiFilterSelect, {
+              value: bugFilters.status,
+              options: BUG_STATUS_OPTIONS.filter((option) => option.value).map((option) => ({ value: option.value, label: option.label })),
+              allLabel: '全部状态',
+              title: '按状态筛选',
+              onChange: (value) => patchFilters({ status: value }),
+            }),
             h('span', { className: 'zt-team-filter-label zt-bug-range-label' }, '解决日期'),
             h('input', {
               className: 'zt-team-input zt-bug-date',
@@ -12431,7 +13041,7 @@ window.__ModuleLoader__.load({
                   {
                     className: 'zt-chip-btn zt-chip-btn-primary',
                     type: 'button',
-                    onClick: () => setBugFilters({ status: '', member: '', execution: '', resolvedFrom: '', resolvedTo: '', q: '' }),
+                    onClick: () => setBugFilters({ status: [], member: [], execution: [], resolvedFrom: '', resolvedTo: '', q: '' }),
                   },
                   '清除筛选',
                 )
@@ -12500,9 +13110,21 @@ window.__ModuleLoader__.load({
                             h(
                               'td',
                               { className: 'zt-team-col-status' },
-                              item.statusText || item.status
-                                ? h('span', { className: 'zt-tag zt-tag-' + statusTone(item.status) }, item.statusText || item.status)
-                                : '—',
+                              h(
+                                'button',
+                                {
+                                  type: 'button',
+                                  className: 'zt-cell-action',
+                                  title: '点击修改 BUG 状态',
+                                  onClick: (event) =>
+                                    openCellEditor(Object.assign({}, item, { type: 'bug' }), 'bugStatus', event),
+                                },
+                                h(
+                                  'span',
+                                  { className: 'zt-tag zt-tag-' + statusTone(item.status) },
+                                  item.statusText || item.status || '—',
+                                ),
+                              ),
                             ),
                             h('td', { className: 'zt-team-col-execution zt-bug-col-exec', title: item.executionLabel || '' }, item.executionLabel || '—'),
                             h('td', { className: 'zt-team-col-resolver' }, item.resolvedBy || '—'),
@@ -12532,7 +13154,7 @@ window.__ModuleLoader__.load({
                 const viewportW = typeof window !== 'undefined' ? window.innerWidth || 1200 : 1200;
                 const viewportH = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
                 const options = reqCell.options || [];
-                const estimated = Math.min(360, 52 + options.length * 34);
+                const estimated = Math.min(viewportH - 16, 52 + options.length * 34);
                 const left = clamp(reqCell.x, 8, Math.max(8, viewportW - width - 8));
                 const top = clamp(reqCell.y, 8, Math.max(8, viewportH - estimated - 8));
                 const label =
@@ -12558,14 +13180,6 @@ window.__ModuleLoader__.load({
                       onClick: (event) => event.stopPropagation(),
                     },
                     h('div', { className: 'zt-popup-head' }, label),
-                    h(
-                      'div',
-                      { className: 'zt-req-popup-task', title: reqCell.item.title || reqCell.item.name },
-                      [
-                        reqCell.item.id ? h('span', { className: 'zt-req-popup-id' }, '#' + reqCell.item.id) : null,
-                        h('span', { className: 'zt-req-popup-title' }, reqCell.item.title || reqCell.item.name || ''),
-                      ],
-                    ),
                     reqCell.error ? h('div', { className: 'zt-cal-status-error' }, reqCell.error) : null,
                     reqCell.field === 'iterDates'
                       ? h(
@@ -12672,10 +13286,10 @@ window.__ModuleLoader__.load({
           return [...map.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'));
         })();
         const matchProject = (item) => {
-          if (!reqFilters.execution) return true;
+          const execFilter = Array.isArray(reqFilters.execution) ? reqFilters.execution.map(String) : reqFilters.execution ? [String(reqFilters.execution)] : [];
+          if (!execFilter.length) return true;
           const { id, name } = projectOf(item);
-          if (reqFilters.execution.indexOf('name:') === 0) return name === reqFilters.execution.slice(5);
-          return String(id) === String(reqFilters.execution);
+          return execFilter.some((value) => (value.indexOf('name:') === 0 ? name === value.slice(5) : String(id) === value));
         };
         const cardSource = stories.filter((item) => matchProject(item));
         const cardMap = new Map();
@@ -12688,18 +13302,25 @@ window.__ModuleLoader__.load({
         });
         const cards = [...cardMap.values()].sort((a, b) => a.label.localeCompare(b.label, 'zh-Hans-CN'));
         const needle = String(reqFilters.q || '').trim().toLowerCase();
+        const reqMemberFilter = Array.isArray(reqFilters.member) ? reqFilters.member.map(String) : reqFilters.member ? [String(reqFilters.member)] : [];
+        const reqStatusFilter = Array.isArray(reqFilters.status) ? reqFilters.status.map(String) : reqFilters.status ? [String(reqFilters.status)] : [];
+        const reqStageFilter = Array.isArray(reqFilters.stage) ? reqFilters.stage.map(String) : reqFilters.stage ? [String(reqFilters.stage)] : [];
         const filtered = stories.filter((item) => {
           if (!matchProject(item)) return false;
-          if (reqFilters.member && String(item.assignedToAccount || item.assignedTo || '未指派') !== String(reqFilters.member)) return false;
-          if (reqFilters.status === 'open' && item.status === 'closed') return false;
-          if (reqFilters.status === 'closed' && item.status !== 'closed') return false;
+          if (reqMemberFilter.length && !reqMemberFilter.includes(String(item.assignedToAccount || item.assignedTo || '未指派'))) return false;
+          if (reqStatusFilter.length) {
+            const isClosed = item.status === 'closed';
+            const wantsClosed = reqStatusFilter.includes('closed');
+            const wantsOpen = reqStatusFilter.includes('active') || reqStatusFilter.includes('open');
+            if (!(isClosed ? wantsClosed : wantsOpen)) return false;
+          }
           if (reqFilters.closedFrom || reqFilters.closedTo) {
             const closedDay = String(item.closedDate || '');
             if (!closedDay) return false;
             if (reqFilters.closedFrom && closedDay < reqFilters.closedFrom) return false;
             if (reqFilters.closedTo && closedDay > reqFilters.closedTo) return false;
           }
-          if (reqFilters.stage && String(item.stage || '') !== String(reqFilters.stage)) return false;
+          if (reqStageFilter.length && !reqStageFilter.includes(String(item.stage || ''))) return false;
           if (needle && !String(item.title || '').toLowerCase().includes(needle)) return false;
           return true;
         });
@@ -12761,7 +13382,7 @@ window.__ModuleLoader__.load({
           setReqSelected([]);
         };
         const clearFilters = () => {
-          setReqFilters({ execution: '', member: '', status: '', stage: '', q: '', closedFrom: '', closedTo: '' });
+          setReqFilters({ execution: [], member: [], status: [], stage: [], q: '', closedFrom: '', closedTo: '' });
           setReqPage(1);
           setReqSelected([]);
         };
@@ -12878,7 +13499,7 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'zt-req-count' }, '共 ' + stories.length + ' 条研发需求'),
               ),
               renderJumpBack(() => {
-                setReqFilters({ execution: '', member: '', status: '', stage: '', q: '', closedFrom: '', closedTo: '' });
+                setReqFilters({ execution: [], member: [], status: [], stage: [], q: '', closedFrom: '', closedTo: '' });
                 setReqPage(1);
                 setReqSelected([]);
               }),
@@ -12896,6 +13517,12 @@ window.__ModuleLoader__.load({
                   onClick: () => loadTeamStories(true),
                 },
                 h(GlyphIcon, { name: 'refresh', size: 16 }),
+              ),
+              h(
+                'button',
+                { className: 'zt-btn zt-btn-primary zt-team-new', type: 'button', onClick: () => openItemModal('story') },
+                h(GlyphIcon, { name: 'plus', size: 14 }),
+                h('span', null, '新建研发需求'),
               ),
             ),
           ),
@@ -12926,7 +13553,7 @@ window.__ModuleLoader__.load({
                             className: 'zt-team-card-metric',
                             type: 'button',
                             title: '筛选 ' + entry.label + ' 已激活的研发需求',
-                            onClick: () => patchFilters({ member: entry.key, status: 'open' }),
+                            onClick: () => patchFilters({ member: [entry.key], status: ['active'] }),
                           },
                           h('span', { className: 'zt-team-card-value zt-team-card-value-todo' + (Number(entry.active) === 0 ? ' zt-team-card-value-zero' : '') }, String(entry.active)),
                           h('span', { className: 'zt-team-card-label' }, '已激活'),
@@ -12937,7 +13564,7 @@ window.__ModuleLoader__.load({
                             className: 'zt-team-card-metric',
                             type: 'button',
                             title: '筛选 ' + entry.label + ' 已关闭的研发需求',
-                            onClick: () => patchFilters({ member: entry.key, status: 'closed' }),
+                            onClick: () => patchFilters({ member: [entry.key], status: ['closed'] }),
                           },
                           h('span', { className: 'zt-team-card-value zt-team-card-value-done' + (Number(entry.closed) === 0 ? ' zt-team-card-value-zero' : '') }, String(entry.closed)),
                           h('span', { className: 'zt-team-card-label' }, '已关闭'),
@@ -12951,38 +13578,38 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'zt-team-filters' },
+            h(MultiFilterSelect, {
+              value: reqFilters.execution,
+              options: projectOptions.map((project) => ({ value: project.id || 'name:' + project.name, label: project.name || '（未命名项目）' })),
+              allLabel: '全部项目',
+              title: '按所属项目筛选',
+              onChange: (value) => patchFilters({ execution: value }),
+            }),
+            h(MultiFilterSelect, {
+              value: reqFilters.member,
+              options: members.map((member) => ({ value: String(member.account || member.label), label: member.label })),
+              allLabel: '全部成员',
+              title: '按成员筛选',
+              onChange: (value) => patchFilters({ member: value }),
+            }),
             h(
               'select',
               {
-                className: 'zt-team-input zt-team-select zt-team-execution-select',
-                value: reqFilters.execution,
-                onChange: (event) => patchFilters({ execution: event.target.value }),
-                title: '按所属项目筛选',
+                className: 'zt-team-input zt-team-select',
+                value: (Array.isArray(reqFilters.status) ? reqFilters.status[0] : reqFilters.status) || '',
+                onChange: (event) => patchFilters({ status: event.target.value ? [event.target.value] : [] }),
+                title: '按状态筛选',
               },
-              h('option', { value: '' }, '全部项目'),
-              projectOptions.map((project) =>
-                h('option', { key: project.id || project.name, value: project.id || 'name:' + project.name }, project.name || '（未命名项目）'),
-              ),
-            ),
-            h(
-              'select',
-              { className: 'zt-team-input zt-team-select', value: reqFilters.member, onChange: (event) => patchFilters({ member: event.target.value }) },
-              h('option', { value: '' }, '全部成员'),
-              members.map((member) => h('option', { key: member.account || member.label, value: member.account || member.label }, member.label)),
-            ),
-            h(
-              'select',
-              { className: 'zt-team-input zt-team-select', value: reqFilters.status, onChange: (event) => patchFilters({ status: event.target.value }) },
               h('option', { value: '' }, '全部状态'),
-              h('option', { value: 'open' }, '已激活'),
-              h('option', { value: 'closed' }, '已关闭'),
+              REQ_STATUS_OPTIONS.map((option) => h('option', { key: option.value, value: option.value }, option.label)),
             ),
-            h(
-              'select',
-              { className: 'zt-team-input zt-team-select zt-req-stage-select', value: reqFilters.stage, onChange: (event) => patchFilters({ stage: event.target.value }), title: '按阶段筛选' },
-              h('option', { value: '' }, '全部阶段'),
-              REQ_STAGE_OPTIONS.map((option) => h('option', { key: option.value, value: option.value }, option.label)),
-            ),
+            h(MultiFilterSelect, {
+              value: reqFilters.stage,
+              options: REQ_STAGE_OPTIONS.map((option) => ({ value: option.value, label: option.label })),
+              allLabel: '全部阶段',
+              title: '按阶段筛选',
+              onChange: (value) => patchFilters({ stage: value }),
+            }),
             h('input', {
               className: 'zt-team-input zt-team-search',
               placeholder: '搜索需求名称',
@@ -13154,7 +13781,9 @@ window.__ModuleLoader__.load({
         const viewportW = typeof window !== 'undefined' ? window.innerWidth || 1200 : 1200;
         const viewportH = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
         const left = clamp(cellEditor.x, 8, Math.max(8, viewportW - width - 8));
-        const estimated = cellEditor.loading ? 120 : Math.min(360, 52 + cellEditor.options.length * 34);
+        const estimated = cellEditor.loading
+          ? Math.min(120, viewportH - 16)
+          : Math.min(viewportH - 16, 52 + cellEditor.options.length * 34);
         const top = clamp(cellEditor.y, 8, Math.max(8, viewportH - estimated - 8));
         const current = cellCurrentText(cellEditor);
         return h(
@@ -13183,7 +13812,7 @@ window.__ModuleLoader__.load({
                     ? '修改 BUG 状态'
                   : cellEditor.field === 'status' || cellEditor.field === 'storyStatus'
                     ? cellEditor.item.type === 'bug'
-                      ? '修改方案'
+                      ? '修改解决方案'
                       : cellEditor.item.type === 'task'
                         ? '修改任务状态'
                         : '修改状态'
@@ -13581,29 +14210,36 @@ window.__ModuleLoader__.load({
           setIterSelected([]);
         };
         const clearFilters = () => {
-          setIterFilters({ project: '', status: '', delayed: '', q: '' });
+          setIterFilters({ project: [], status: [], delayed: [], q: '' });
           setIterPage(1);
           setIterSelected([]);
         };
-        const scope = iterations.filter((item) => !iterFilters.project || projectLabel(item) === iterFilters.project);
+        const statuses = Array.isArray(iterFilters.status)
+          ? iterFilters.status
+          : iterFilters.status
+            ? [iterFilters.status]
+            : [];
+        const projectFilter = Array.isArray(iterFilters.project) ? iterFilters.project.map(String) : iterFilters.project ? [String(iterFilters.project)] : [];
+        const delayedFilter = Array.isArray(iterFilters.delayed) ? iterFilters.delayed.map(String) : iterFilters.delayed ? [String(iterFilters.delayed)] : [];
+        const scope = iterations.filter((item) => !projectFilter.length || projectFilter.includes(projectLabel(item)));
         const doingCount = scope.filter((item) => item.status === 'doing').length;
         const delayedCount = scope.filter((item) => !!item.delayed).length;
-        const doingActive = iterFilters.status === 'doing' && !iterFilters.delayed;
-        const delayedActive = iterFilters.delayed === 'yes';
+        const doingActive = statuses.length === 1 && statuses[0] === 'doing' && !delayedFilter.length;
+        const delayedActive = delayedFilter.includes('yes');
         const clickDoing = () => {
-          if (doingActive) patchFilters({ status: '', delayed: '' });
-          else patchFilters({ status: 'doing', delayed: '' });
+          if (doingActive) patchFilters({ status: [], delayed: [] });
+          else patchFilters({ status: ['doing'], delayed: [] });
         };
         const clickDelayed = () => {
-          if (delayedActive) patchFilters({ delayed: '' });
-          else patchFilters({ status: '', delayed: 'yes' });
+          if (delayedActive) patchFilters({ delayed: [] });
+          else patchFilters({ status: [], delayed: ['yes'] });
         };
         const needle = String(iterFilters.q || '').trim().toLowerCase();
         const filtered = iterations.filter((item) => {
-          if (iterFilters.project && projectLabel(item) !== iterFilters.project) return false;
-          if (iterFilters.status && String(item.status || '') !== iterFilters.status) return false;
-          if (iterFilters.delayed === 'yes' && !item.delayed) return false;
-          if (iterFilters.delayed === 'no' && item.delayed) return false;
+          if (projectFilter.length && !projectFilter.includes(projectLabel(item))) return false;
+          if (statuses.length && !statuses.includes(String(item.status || ''))) return false;
+          if (delayedFilter.includes('yes') && !item.delayed) return false;
+          if (delayedFilter.includes('no') && item.delayed) return false;
           if (needle) {
             const hay = [item.name, item.code, item.projectName, item.statusText].join(' ').toLowerCase();
             if (!hay.includes(needle)) return false;
@@ -13733,7 +14369,7 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'zt-req-count' }, '共 ' + iterations.length + ' 个迭代'),
               ),
               renderJumpBack(() => {
-                setIterFilters({ project: '', status: '', delayed: '', q: '' });
+                setIterFilters({ project: [], status: [], delayed: [], q: '' });
               }),
             ),
             h(
@@ -13818,33 +14454,26 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'zt-team-filters zt-iter-filters' },
+            h(MultiFilterSelect, {
+              value: iterFilters.project,
+              options: projects.map((name) => ({ value: name, label: name })),
+              allLabel: '全部项目',
+              title: '按所属项目筛选',
+              onChange: (value) => patchFilters({ project: value }),
+            }),
+            h(MultiFilterSelect, {
+              value: iterFilters.status,
+              options: EXEC_STATUS_OPTIONS.map((option) => ({ value: option.value, label: option.label })),
+              allLabel: '全部状态',
+              title: '按状态筛选',
+              onChange: (value) => patchFilters({ status: value }),
+            }),
             h(
               'select',
               {
                 className: 'zt-team-input zt-team-select',
-                value: iterFilters.project,
-                onChange: (event) => patchFilters({ project: event.target.value }),
-                title: '按所属项目筛选',
-              },
-              h('option', { value: '' }, '全部项目'),
-              projects.map((name) => h('option', { key: name, value: name }, name)),
-            ),
-            h(
-              'select',
-              {
-                className: 'zt-team-input zt-team-select',
-                value: iterFilters.status,
-                onChange: (event) => patchFilters({ status: event.target.value }),
-              },
-              h('option', { value: '' }, '全部状态'),
-              EXEC_STATUS_OPTIONS.map((option) => h('option', { key: option.value, value: option.value }, option.label)),
-            ),
-            h(
-              'select',
-              {
-                className: 'zt-team-input zt-team-select',
-                value: iterFilters.delayed,
-                onChange: (event) => patchFilters({ delayed: event.target.value }),
+                value: delayedFilter[0] || '',
+                onChange: (event) => patchFilters({ delayed: event.target.value ? [event.target.value] : [] }),
               },
               h('option', { value: '' }, '是否延期'),
               h('option', { value: 'yes' }, '仅延期'),
@@ -14043,6 +14672,45 @@ window.__ModuleLoader__.load({
         );
       };
 
+        const itemIterationList = itemModal ? itemModal.iterations || [] : [];
+        const itemIterationQuery = String(itemModal ? itemModal.iterationQuery || '' : '').trim().toLowerCase();
+        const itemIterationsFiltered = itemIterationList.filter(
+          (item) =>
+            !itemIterationQuery ||
+            ((item.projectName || '') + ' / ' + (item.name || '')).toLowerCase().includes(itemIterationQuery),
+        );
+        const itemSelectedIteration = itemIterationList.find(
+          (item) => Number(item.id) === Number(itemModal && itemModal.executionId),
+        );
+        const renderItemIterationGroup = (label, items) =>
+          items.length
+            ? [
+                h('div', { key: 'group-' + label, className: 'zt-select-group' }, label),
+                ...items.map((item) =>
+                  h(
+                    'button',
+                    {
+                      key: 'iter-' + item.id,
+                      type: 'button',
+                      className:
+                        'zt-select-option' +
+                        (itemModal && Number(itemModal.executionId) === Number(item.id) ? ' zt-select-option-active' : ''),
+                      onClick: (event) => {
+                        event.stopPropagation();
+                        changeItemModalIteration(item.id);
+                      },
+                    },
+                    h('span', { className: 'zt-select-option-label' }, (item.projectName ? item.projectName + ' / ' : '') + (item.name || '迭代')),
+                    h(
+                      'span',
+                      { className: 'zt-option-status' },
+                      h('span', { className: 'zt-status-dot zt-status-dot-' + (item.status === 'doing' ? 'doing' : 'wait') }),
+                      h('span', { className: 'zt-option-status-text' }, item.status === 'doing' ? '进行中' : '未开始'),
+                    ),
+                  ),
+                ),
+              ]
+            : [];
       const showProjectPane = view === 'list' && layout.leftOpen;
 
       // 强制更新遮罩：必须升级到最新版，否则不给用
@@ -14287,7 +14955,7 @@ window.__ModuleLoader__.load({
               {
                 className: 'zt-modal-dialog',
                 ref: itemDialogRef,
-                'aria-label': itemModal.kind === 'story' ? '新建需求' : '新建 BUG',
+                'aria-label': itemModal.kind === 'story' ? '新建研发需求' : '新建 BUG',
                 onCancel: (event) => {
                   event.preventDefault();
                   setItemModal(null);
@@ -14299,7 +14967,7 @@ window.__ModuleLoader__.load({
                 h(
                   'div',
                   { className: 'zt-modal-head' },
-                  h('span', { className: 'zt-modal-title' }, itemModal.kind === 'story' ? '新建需求' : '新建 BUG'),
+                  h('span', { className: 'zt-modal-title' }, itemModal.kind === 'story' ? '新建研发需求' : '新建 BUG'),
                   h(
                     'button',
                     { className: 'zt-modal-close', type: 'button', title: '关闭', 'aria-label': '关闭', onClick: () => setItemModal(null) },
@@ -14308,8 +14976,114 @@ window.__ModuleLoader__.load({
                 ),
                 h(
                   'div',
-                  { className: 'zt-modal-body' },
-                  h('div', { className: 'zt-modal-hint' }, '迭代：' + (itemModal.executionName || '当前迭代')),
+                  {
+                    className: 'zt-modal-body',
+                    onClick: () =>
+                      setItemModal((prev) =>
+                        prev && prev.iterationOpen ? Object.assign({}, prev, { iterationOpen: false }) : prev,
+                      ),
+                  },
+                  itemModal.kind === 'story'
+                    ? h(
+                        'div',
+                        { className: 'zt-field', onClick: (event) => event.stopPropagation() },
+                        fieldLabel('所属迭代', true),
+                        h(
+                          'div',
+                          { className: 'zt-select-field' + (itemModal.iterationOpen ? ' zt-select-field-open' : '') },
+                          h(
+                            'button',
+                            {
+                              className:
+                                'zt-select-trigger' + (!itemIterationList.length ? ' zt-select-trigger-disabled' : ''),
+                              type: 'button',
+                              disabled: !itemIterationList.length,
+                              'aria-haspopup': 'listbox',
+                              'aria-expanded': itemModal.iterationOpen ? 'true' : 'false',
+                              onClick: () =>
+                                setItemModal((prev) =>
+                                  prev
+                                    ? Object.assign({}, prev, {
+                                        iterationOpen: !prev.iterationOpen,
+                                        iterationQuery: '',
+                                      })
+                                    : prev,
+                                ),
+                            },
+                            itemSelectedIteration
+                              ? h(
+                                  'span',
+                                  { className: 'zt-select-value' },
+                                  (itemSelectedIteration.projectName ? itemSelectedIteration.projectName + ' / ' : '') +
+                                    (itemSelectedIteration.name || '迭代'),
+                                )
+                              : h(
+                                  'span',
+                                  { className: 'zt-select-placeholder' },
+                                  !itemIterationList.length
+                                    ? itemModal.loading
+                                      ? '正在读取迭代…'
+                                      : '暂无可选迭代'
+                                    : '请选择迭代',
+                                ),
+                            h('span', { className: 'zt-select-arrow' }, h(GlyphIcon, { name: 'chevron-down', size: 16 })),
+                          ),
+                          itemModal.iterationOpen
+                            ? h(
+                                'div',
+                                {
+                                  className: 'zt-select-popup',
+                                  role: 'listbox',
+                                  onClick: (event) => event.stopPropagation(),
+                                },
+                                h(
+                                  'div',
+                                  {
+                                    className: 'zt-select-search-wrap',
+                                    onClick: (event) => event.stopPropagation(),
+                                  },
+                                  h('input', {
+                                    className: 'zt-select-search',
+                                    type: 'search',
+                                    placeholder: '输入关键词筛选迭代…',
+                                    value: itemModal.iterationQuery || '',
+                                    autoFocus: true,
+                                    onChange: (event) =>
+                                      setItemModal((prev) =>
+                                        prev ? Object.assign({}, prev, { iterationQuery: event.target.value }) : prev,
+                                      ),
+                                    onKeyDown: (event) => {
+                                      if (event.key === 'Escape') {
+                                        event.stopPropagation();
+                                        setItemModal((prev) =>
+                                          prev ? Object.assign({}, prev, { iterationOpen: false }) : prev,
+                                        );
+                                      }
+                                    },
+                                  }),
+                                ),
+                                itemIterationsFiltered.filter((item) => item.status === 'doing').length ||
+                                  itemIterationsFiltered.filter((item) => item.status === 'wait').length
+                                  ? [
+                                      ...renderItemIterationGroup(
+                                        '进行中',
+                                        itemIterationsFiltered.filter((item) => item.status === 'doing'),
+                                      ),
+                                      ...renderItemIterationGroup(
+                                        '未开始',
+                                        itemIterationsFiltered.filter((item) => item.status === 'wait'),
+                                      ),
+                                    ]
+                                  : h(
+                                      'div',
+                                      { className: 'zt-select-empty' },
+                                      itemIterationQuery ? '没有匹配的迭代' : '暂无可用迭代',
+                                    ),
+                              )
+                            : null,
+                        ),
+                      )
+                    : h('div', { className: 'zt-modal-hint' }, '迭代：' + (itemModal.executionName || '当前迭代')),
                   h(
                     'label',
                     { className: 'zt-field' },
@@ -15788,7 +16562,7 @@ window.__ModuleLoader__.load({
               });
             },
           },
-          view === 'dashboard' ? h('div', { className: 'zt-main-dragstrip', 'aria-hidden': true }) : null,
+          h('div', { className: 'zt-main-dragstrip', 'aria-hidden': true }),
           view === 'dashboard' ? h('div', { className: 'zt-dashboard' }, renderDashboard()) : null,
           view === 'calendar' ? h('div', { className: 'zt-dashboard' }, h('div', { className: 'zt-dash-inner' }, renderCalendarView())) : null,
           view === 'team' ? h('div', { className: 'zt-team-wrap' }, renderTeamTasks()) : null,
@@ -17213,6 +17987,7 @@ body[data-ds-dark-theme] .zt-root .zt-nav{background:linear-gradient(180deg,#2f7
 body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .zt-root .zt-nav-btn-active:hover{background:#fff;color:var(--td-brand-color)}
 .zt-main{position:relative;flex:1 1 0;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--td-bg-color-container);container-type:inline-size}
 .zt-main-dragstrip{position:absolute;left:0;right:0;top:0;height:14px;z-index:6;-webkit-app-region:drag}
+.zt-main:not(.zt-main-dashboard){padding-top:14px}
 .zt-split{flex:0 0 8px;width:8px;cursor:col-resize;background:transparent;position:relative;z-index:2}
 .zt-split:after{content:'';position:absolute;left:50%;top:0;bottom:0;width:1px;margin-left:-0.5px;background:var(--td-component-stroke)}
 .zt-split:hover:after,.zt-split:active:after{background:var(--td-brand-color);width:2px;margin-left:-1px}
@@ -17244,7 +18019,8 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-icon-btn.zt-spinning svg{animation:zt-spin .9s linear infinite}
 @keyframes zt-spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.zt-icon-btn.zt-spinning svg{animation:none}}
-.zt-tree-filter-row{display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid var(--td-component-stroke);flex:0 0 auto}
+.zt-tree-filter-row{display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid var(--td-component-stroke);flex:0 0 auto;-webkit-app-region:drag}
+.zt-tree-filter-row button,.zt-tree-filter-row input{-webkit-app-region:no-drag}
 .zt-tree-filter-label{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--td-font-body-small);color:var(--td-text-color-secondary)}
 .zt-tree-filter-actions{display:flex;align-items:center;gap:4px;flex:0 0 auto}
 .zt-tree-search{display:flex;align-items:center;gap:6px;flex:1 1 auto;min-width:0;-webkit-app-region:no-drag}
@@ -17405,7 +18181,7 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-req-popup-task{display:flex;align-items:baseline;gap:6px;padding:4px 8px 6px;font-size:12px;line-height:18px;color:var(--td-text-color-primary);min-width:0}
 .zt-req-popup-id{flex:0 0 auto;color:var(--td-text-color-placeholder);font-variant-numeric:tabular-nums}
 .zt-req-popup-title{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.zt-popup.zt-req-popup{max-height:min(580px,calc(100vh - 16px));overflow-y:auto}
+.zt-popup.zt-req-popup{max-height:min(720px,calc(100vh - 16px));overflow-y:auto}
 .zt-req-iters{display:flex;flex-direction:column;gap:2px;font-size:12px;line-height:18px;color:var(--td-text-color-secondary);white-space:normal;word-break:break-word}
 .zt-req-iter{display:flex;align-items:center;gap:6px;min-width:0}
 .zt-req-iter-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -17435,6 +18211,14 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-team-input{box-sizing:border-box;height:30px;min-height:30px;padding:0 8px;border:1px solid var(--td-component-stroke);border-radius:6px;background:var(--td-bg-color-container);color:var(--td-text-color-primary);font-size:12px;line-height:28px;outline:none}
 .zt-team-input:focus{border-color:var(--td-brand-color)}
 .zt-team-select{width:128px;flex:0 0 auto}
+.zt-multi-select{position:relative;width:150px;flex:0 0 auto}
+.zt-multi-select-btn{display:flex;align-items:center;gap:6px;width:100%;text-align:left;cursor:pointer}
+.zt-multi-select-value{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.zt-multi-select-btn svg{flex:0 0 auto;color:var(--td-text-color-placeholder)}
+.zt-multi-select-menu{position:absolute;left:0;top:calc(100% + 4px);z-index:40;min-width:160px;max-height:none;overflow:visible;padding:4px;border:1px solid var(--td-component-stroke);border-radius:8px;background:var(--td-bg-color-container);box-shadow:0 8px 24px rgba(0,0,0,.14)}
+.zt-multi-select-item{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:5px;font-size:12px;line-height:18px;color:var(--td-text-color-primary);cursor:pointer;white-space:nowrap}
+.zt-multi-select-item:hover{background:var(--td-bg-color-container-hover)}
+.zt-multi-select-item input{width:14px;height:14px;margin:0;accent-color:var(--td-brand-color);cursor:pointer}
 .zt-team-execution-select{width:auto;min-width:144px;max-width:220px}
 .zt-team-col-check{width:36px;min-width:36px;max-width:36px;padding-left:12px!important;padding-right:0!important;text-align:center}
 .zt-team-check{display:inline-flex;align-items:center;justify-content:center;margin-right:6px;vertical-align:middle;cursor:pointer}
@@ -17529,12 +18313,66 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-dash-top:active{cursor:grabbing}
 .zt-dash-top *{user-select:none}
 .zt-dash-top .zt-icon-btn{-webkit-app-region:no-drag}
+.zt-dash-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto}
+.zt-dash-settings-wrap{position:relative;-webkit-app-region:no-drag;cursor:default}
+.zt-dash-settings-pop{position:absolute;right:0;top:36px;width:260px;box-sizing:border-box;padding:10px;border:1px solid var(--td-component-stroke);border-radius:12px;background:var(--td-bg-color-container);box-shadow:0 12px 30px rgba(0,0,0,.18);z-index:20;cursor:default}
+.zt-dash-settings-head{padding:2px 8px 8px;font-size:13px;font-weight:600;color:var(--td-text-color-primary)}
+.zt-dash-settings-list{display:flex;flex-direction:column;gap:2px;max-height:360px;overflow:auto;scrollbar-width:thin}
+.zt-dash-settings-item{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;font-size:13px;color:var(--td-text-color-primary);cursor:pointer}
+.zt-dash-settings-item:hover{background:var(--td-bg-color-container-hover)}
+.zt-dash-settings-item input{margin:0;accent-color:var(--td-brand-color);cursor:pointer}
+.zt-dash-settings-note{margin-top:8px;padding:8px 8px 2px;border-top:1px solid var(--td-component-stroke);font-size:11px;line-height:1.5;color:var(--td-text-color-secondary)}
+.zt-dash-settings-reset{margin-top:8px;width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--td-component-stroke);border-radius:8px;background:var(--td-bg-color-container);color:var(--td-text-color-primary);font-size:13px;cursor:pointer}
+.zt-dash-settings-reset:hover{background:var(--td-bg-color-container-hover);border-color:var(--td-brand-color)}
 .zt-dash-title{font-size:18px;font-weight:600;color:var(--td-text-color-primary)}
 .zt-dash-sub{margin-top:4px;font-size:12px;color:var(--td-text-color-secondary)}
 .zt-dash-range{margin-left:4px;font-size:12px;font-weight:400;color:var(--td-text-color-placeholder);font-variant-numeric:tabular-nums}
 .zt-dash-error{margin-top:2px;padding:10px 14px;border:1px solid var(--td-error-color-3, #ffd3d0);border-radius:var(--td-radius-default,6px);background:var(--td-error-color-1, #fff0ef);color:var(--td-error-color);font-size:12px}
 .zt-dash-loading{padding:28px 0;color:var(--td-text-color-secondary);font-size:13px}
+.zt-dash-flow{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:14px;align-items:start}
+.zt-dash-widget{position:relative;min-width:0;cursor:grab;user-select:none;border-radius:16px}
+.zt-dash-widget:active{cursor:grabbing}
+.zt-dash-widget-sized > *:not(.zt-dash-card-menu-wrap):not(.zt-dash-resize-handle){height:100%;box-sizing:border-box;overflow:auto;scrollbar-width:thin}
+.zt-dash-widget.zt-dash-resizing{outline:2px solid var(--td-brand-color);outline-offset:2px}
+.zt-dash-resize-handle{position:absolute;right:4px;bottom:4px;z-index:6;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--td-text-color-placeholder);cursor:nwse-resize;touch-action:none;opacity:.65;transition:opacity .15s,background .15s,color .15s}
+.zt-dash-resize-handle::after{content:'';width:9px;height:9px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;border-radius:0 0 2px 0}
+.zt-dash-resize-handle:hover,.zt-dash-resize-handle:focus-visible{opacity:1;color:var(--td-brand-color);background:var(--td-brand-color-light);outline:none}
+.zt-dash-card-menu-wrap{position:absolute;top:8px;right:8px;z-index:30}
+.zt-dash-card-menu-btn{width:26px;height:26px;padding:0;border:1px solid var(--td-component-stroke);border-radius:8px;background:var(--td-bg-color-container);color:var(--td-text-color-secondary);box-shadow:0 1px 4px rgba(0,0,0,.06)}
+.zt-dash-card-menu-btn:hover{color:var(--td-brand-color);border-color:color-mix(in srgb,var(--td-brand-color) 40%,var(--td-component-stroke));background:var(--td-brand-color-light)}
+.zt-dash-card-menu{position:absolute;top:32px;right:0;z-index:20;min-width:112px;padding:4px;border:1px solid var(--td-component-stroke);border-radius:10px;background:var(--td-bg-color-container);box-shadow:0 8px 24px rgba(0,0,0,.14)}
+.zt-dash-card-menu-item{display:block;width:100%;padding:7px 10px;border:0;border-radius:7px;background:transparent;color:var(--td-text-color-primary);font:13px/1.4 var(--td-font-family);text-align:left;white-space:nowrap;cursor:pointer}
+.zt-dash-card-menu-item:hover{background:var(--td-bg-color-container-hover);color:var(--td-brand-color)}
+.zt-dash-widget .zt-mytask-head{padding-right:30px}
+.zt-dash-widget .zt-dash-list-head{padding-right:40px}
+.zt-dash-widget .zt-ai-chart-head{padding-right:34px}
+.zt-dash-widget .zt-wl-head{padding-right:34px}
+.zt-dash-widget .zt-dash-overdue-badge{right:42px}
+.zt-dash-widget.zt-dash-dragging{opacity:.55}
+.zt-dash-widget.zt-dash-drop-target{outline:2px solid var(--td-brand-color);outline-offset:2px}
 .zt-dash-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+/* 首页个人任务卡片：今天到期 / 已延期，优先于其他仪表盘内容展示 */
+.zt-mytask-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.zt-mytask-card{position:relative;display:flex;flex-direction:column;gap:10px;min-width:0;padding:16px 18px 14px 22px;border:1px solid var(--td-component-stroke);border-radius:16px;background:var(--td-bg-color-container);box-shadow:0 4px 14px rgba(0,0,0,.08);overflow:hidden}
+.zt-mytask-card::before{content:'';position:absolute;left:0;top:16px;bottom:16px;width:4px;border-radius:0 4px 4px 0;background:var(--td-brand-color)}
+.zt-mytask-card-today{border-color:color-mix(in srgb,var(--td-brand-color) 40%,var(--td-component-stroke));background:linear-gradient(135deg,color-mix(in srgb,var(--td-brand-color) 10%,var(--td-bg-color-container)),var(--td-bg-color-container) 65%)}
+.zt-mytask-card-overdue{border-color:color-mix(in srgb,var(--td-error-color) 40%,var(--td-component-stroke));background:linear-gradient(135deg,color-mix(in srgb,var(--td-error-color) 9%,var(--td-bg-color-container)),var(--td-bg-color-container) 65%)}
+.zt-mytask-card-overdue::before{background:var(--td-error-color)}
+.zt-mytask-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.zt-mytask-title{font-size:16px;font-weight:700;line-height:1.3;color:var(--td-text-color-primary)}
+.zt-mytask-count{flex:0 0 auto;font-size:34px;line-height:1;font-weight:700;color:var(--td-brand-color);font-variant-numeric:tabular-nums}
+.zt-mytask-card-overdue .zt-mytask-count{color:var(--td-error-color)}
+.zt-mytask-count.is-zero{color:var(--td-text-color-placeholder)}
+.zt-mytask-list{display:flex;flex-direction:column;gap:6px;max-height:200px;overflow:auto;scrollbar-width:thin}
+.zt-mytask-row{display:flex;align-items:center;gap:8px;min-width:0;padding:8px 10px;border:1px solid var(--td-component-stroke);border-radius:9px;background:var(--td-bg-color-container);color:var(--td-text-color-primary);text-decoration:none;transition:border-color .15s,box-shadow .15s}
+.zt-mytask-row:hover{border-color:var(--td-border-level-2-color);box-shadow:0 2px 8px rgba(0,0,0,.08)}
+.zt-mytask-status{flex:0 0 auto;padding:1px 7px;border-radius:999px;font-size:11px;line-height:18px;font-weight:600}
+.zt-mytask-status-doing{color:var(--td-text-color-brand);background:var(--td-brand-color-light)}
+.zt-mytask-status-wait{color:var(--td-text-color-secondary);background:var(--td-bg-color-secondarycontainer)}
+.zt-mytask-row-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:500}
+.zt-mytask-row-meta{flex:0 0 auto;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--td-text-color-secondary)}
+.zt-mytask-card-overdue .zt-mytask-row-meta{color:var(--td-error-color);font-weight:600}
+.zt-mytask-empty{padding:12px 4px;font-size:12px;color:var(--td-text-color-placeholder)}
 /* 仪表盘顶部：数字探索小助理（左气泡 / 右形象） */
 .zt-ai-hero{display:flex;align-items:flex-end;gap:16px;min-width:0}
 .zt-ai-bubbles{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:10px}
@@ -17600,6 +18438,8 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-ai-reminder svg{flex:0 0 auto;margin-top:4px;color:var(--td-text-color-brand)}
 .zt-ai-reminder-text{min-width:0}
 .zt-ai-face-img{display:block;width:100%;height:100%;max-height:150px;object-fit:contain;object-position:bottom center;user-select:none;-webkit-user-drag:none}
+.zt-rank-card{min-height:0}
+.zt-dash-widget .zt-rank-head{padding-right:34px}
 /* 两张柱状图：纯 CSS，避免引入图表库 */
 .zt-ai-charts{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
 .zt-burn-wrap{display:flex;flex-direction:column;gap:10px}
@@ -17617,7 +18457,10 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-burn-line{fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .zt-burn-area{opacity:.10;stroke:none}
 .zt-burn-ideal{fill:none;stroke:var(--td-component-stroke);stroke-width:1;stroke-dasharray:3 3}
-.zt-burn-dot{stroke:var(--td-bg-color-container);stroke-width:1.5}
+.zt-burn-dot-group{cursor:pointer;outline:none}
+.zt-burn-dot-hit{fill:transparent}
+.zt-burn-dot{stroke:var(--td-bg-color-container);stroke-width:1.5;pointer-events:none}
+.zt-burn-dot-group:hover .zt-burn-dot,.zt-burn-dot-group:focus-visible .zt-burn-dot{stroke:var(--td-brand-color);stroke-width:2.5}
 .zt-burn-value{font-size:10px;font-weight:600;fill:var(--td-text-color-secondary);font-variant-numeric:tabular-nums}
 .zt-burn-axis{font-size:9px;fill:var(--td-text-color-placeholder)}
 .zt-burn-num{font-size:12px;font-weight:600;color:var(--td-text-color-secondary);font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -17689,8 +18532,38 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-dash-row-title{flex:1;min-width:0;font-size:13px;line-height:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .zt-dash-row-date{flex:0 0 auto;font-size:12px;color:var(--td-text-color-secondary);font-variant-numeric:tabular-nums}
 .zt-dash-empty{padding:18px 14px;font-size:12px;color:var(--td-text-color-placeholder)}
+.zt-rank-card{display:flex;flex-direction:column;gap:14px;min-width:0;padding:16px 18px 18px;border:1px solid var(--td-component-stroke);border-radius:16px;background:linear-gradient(135deg,color-mix(in srgb,var(--td-warning-color) 8%,var(--td-bg-color-container)),var(--td-bg-color-container) 55%);box-shadow:0 2px 8px rgba(0,0,0,.06)}
+.zt-rank-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.zt-rank-heading{min-width:0}
+.zt-rank-title{margin:0;font-size:13px;font-weight:600;color:var(--td-text-color-primary)}
+.zt-rank-hint{display:block;margin:3px 0 0;font-size:11px;color:var(--td-text-color-placeholder)}
+.zt-rank-badge{flex:0 0 auto;padding:2px 9px;border-radius:10px;background:color-mix(in srgb,var(--td-warning-color) 14%,var(--td-bg-color-container));color:var(--td-warning-color);font-size:11px;font-weight:600;line-height:18px;white-space:nowrap}
+.zt-rank-list{display:grid;grid-template-columns:1fr;gap:8px}
+.zt-rank-row{display:flex;align-items:center;gap:9px;min-width:0;padding:8px 11px 8px 9px;border:1px solid var(--td-component-stroke);border-radius:11px;background:var(--td-bg-color-container);transition:border-color .15s,box-shadow .15s;cursor:pointer}
+.zt-rank-row:focus-visible{outline:2px solid var(--td-brand-color);outline-offset:2px}
+.zt-rank-row:hover{border-color:var(--td-border-level-2-color);box-shadow:0 2px 8px rgba(0,0,0,.08)}
+.zt-rank-row-top{background:linear-gradient(90deg,color-mix(in srgb,var(--td-brand-color) 8%,var(--td-bg-color-container)),var(--td-bg-color-container) 75%)}
+.zt-rank-row-1{border-color:#e9b44c;background:linear-gradient(90deg,rgba(245,180,60,.18),var(--td-bg-color-container) 75%)}
+.zt-rank-row-2{border-color:#c2c8d0;background:linear-gradient(90deg,rgba(160,170,185,.16),var(--td-bg-color-container) 75%)}
+.zt-rank-row-3{border-color:#d9986a;background:linear-gradient(90deg,rgba(205,130,80,.15),var(--td-bg-color-container) 75%)}
+.zt-rank-row-1 .zt-rank-count{color:#c58a12}
+.zt-rank-row-2 .zt-rank-count{color:#7d8796}
+.zt-rank-row-3 .zt-rank-count{color:#b86e3a}
+.zt-rank-medal{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;font-size:18px;line-height:1}
+.zt-rank-num{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:var(--td-bg-color-secondarycontainer);color:var(--td-text-color-secondary);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
+.zt-rank-avatar{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:var(--td-brand-color-light);color:var(--td-text-color-brand);font-size:12px;font-weight:600}
+.zt-rank-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:500;color:var(--td-text-color-primary)}
+.zt-rank-count-wrap{flex:0 0 auto;display:inline-flex;align-items:baseline;gap:2px;white-space:nowrap}
+.zt-rank-count{font-size:16px;line-height:1;font-weight:700;color:var(--td-brand-color);font-variant-numeric:tabular-nums}
+.zt-rank-unit{font-size:11px;color:var(--td-text-color-placeholder)}
+.zt-rank-empty{padding:14px 4px;font-size:12px;color:var(--td-text-color-placeholder)}
+.zt-dash-widget-sized > .zt-mytask-card{overflow:auto;scrollbar-width:thin}
+.zt-dash-widget-sized > .zt-mytask-card .zt-mytask-list{max-height:none;min-height:0;flex:1 1 auto}
+.zt-dash-widget-sized > .zt-dash-list{height:100%}
+@media (max-width: 560px){.zt-rank-list{grid-template-columns:1fr}}
 @container (max-width: 720px){
-.zt-dash-lists{grid-template-columns:1fr}
+.zt-dash-flow{grid-template-columns:1fr}
+.zt-dash-widget{grid-column:1/-1!important}
 }
 @container (max-width: 440px){
 .zt-dash-cards{grid-template-columns:1fr}
@@ -18180,7 +19053,7 @@ body[data-ds-dark-theme] .zt-root .zt-table td{border-bottom-color:rgba(255,255,
 .zt-cell-caret{display:inline-flex;flex:0 0 auto;color:var(--zt-icon-muted);opacity:0;transition:opacity .1s linear}
 .zt-cell-action:hover .zt-cell-caret,.zt-cell-action:focus-visible .zt-cell-caret{opacity:1}
 .zt-popup-layer{position:fixed;inset:0;z-index:60}
-.zt-popup{position:fixed;z-index:61;box-sizing:border-box;max-height:360px;overflow:auto;padding:4px;background:var(--td-bg-color-container);border:1px solid var(--td-component-border);border-radius:var(--td-radius-medium);box-shadow:var(--td-shadow-2);display:flex;flex-direction:column;gap:2px}
+.zt-popup{position:fixed;z-index:61;box-sizing:border-box;max-height:min(720px,calc(100vh - 16px));overflow:auto;padding:4px;background:var(--td-bg-color-container);border:1px solid var(--td-component-border);border-radius:var(--td-radius-medium);box-shadow:var(--td-shadow-2);display:flex;flex-direction:column;gap:2px}
 .zt-popup-head{padding:4px 8px 6px;font:var(--td-font-body-small);color:var(--td-text-color-secondary);border-bottom:1px solid var(--td-component-stroke);margin-bottom:2px}
 .zt-cal-status-task{padding:6px 8px 6px;font-size:12px;line-height:16px;color:var(--td-text-color-placeholder);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .zt-cal-status-error{padding:2px 8px 6px;font-size:11px;line-height:16px;color:var(--td-error-color,#e34d59)}

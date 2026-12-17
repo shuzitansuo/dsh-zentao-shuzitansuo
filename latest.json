@@ -1,7 +1,7 @@
 {
-  "version": "0.2.36",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.36.zip",
-  "notes": "迭代视图刷新秒开（计数后台补齐并自动刷新）；任务状态改动即时生效；修复右键改项目状态不刷新、需求阶段列不显示中文。",
-  "sha256": "380688239defc891e2a3732841a48b2b9d3a48e59e1dc29f21b0e8c9dd9481cd",
-  "size": 857941
+  "version": "0.2.37",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.37.zip",
+  "notes": "悬浮窗支持 MCP/CLI 工具调用；仪表盘卡片支持拖拽缩放、显示隐藏和恢复默认；新增今日任务、延期任务、当日完成排行榜与本周趋势图；修复 BUG 方案为空、日历删除任务复活、需求指派与刷新、BUG 状态刷新等问题。",
+  "sha256": "0a4cc00f096ec9aeef24565325abc868646aa40217736c3a783c77e3d30b9db0",
+  "size": 878037
 }

@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { ZenTaoClient } from './lib/zentao.js';
 import { createChatEngine } from './lib/chat.js';
 import { createZenTaoTools } from './lib/tools.js';
+import { createZenTaoCliTool } from './lib/cli-tools.js';
 import { createAssignmentWatcher } from './lib/assignments.js';
 import { createUsageStore } from './lib/usage.js';
 import { createZenTaoApi } from './lib/zentao-api.js';
@@ -98,16 +99,22 @@ export function filterTeamTasks(data, query = {}) {
   const isClosedTab = tab === 'closed';
   const pageSize = Math.min(500, Math.max(1, Number(query.pageSize) || 20));
   const page = Math.max(1, Number(query.page) || 1);
-  const member = String(query.member || '');
-  const execution = String(query.execution || '');
-  const status = String(query.status || '');
+  const asList = (value) => {
+    if (Array.isArray(value)) return value.map((item) => String(item)).filter(Boolean);
+    if (value === undefined || value === null) return [];
+    const text = String(value);
+    return text ? [text] : [];
+  };
+  const memberFilter = asList(query.member);
+  const executionFilter = asList(query.execution);
+  const statusFilter = asList(query.status);
   const start = String(query.start || '');
   const end = String(query.end || '');
   const q = String(query.q || '').trim().toLowerCase();
   const sortKey = String(query.sort || (isClosedTab ? 'resolvedDate' : 'deadline'));
   const dir = Number(query.dir) === -1 ? -1 : 1;
   // 「已完成」筛选用解决时间，其余未关闭筛选用截止时间。
-  const useResolvedDate = isClosedTab || status === '__done__';
+  const useResolvedDate = isClosedTab || (statusFilter.length === 1 && statusFilter[0] === '__done__');
   const dateOf = (item) => (useResolvedDate ? item.resolvedDate : item.deadline) || '';
   const accountOf = (item) => (isClosedTab ? item.resolverAccount : item.assignedToAccount) || '';
   const nameOf = (item) => (isClosedTab ? item.resolver : item.assignedTo) || '';
@@ -121,10 +128,11 @@ export function filterTeamTasks(data, query = {}) {
 
   const scoped = tasks.filter((item) => {
     if (isClosedTab ? item.status !== 'closed' : item.status === 'closed') return false;
-    if (execution && String(item.executionId || '') !== execution) return false;
-    if (member === '__unknown__') {
-      if (accountOf(item)) return false;
-    } else if (member && accountOf(item) !== member) return false;
+    if (executionFilter.length && !executionFilter.includes(String(item.executionId || ''))) return false;
+    if (memberFilter.length) {
+      const account = accountOf(item);
+      if (!memberFilter.some((member) => (member === '__unknown__' ? !account : account === member))) return false;
+    }
     return true;
   });
   const base = scoped.filter((item) => {
@@ -182,15 +190,18 @@ export function filterTeamTasks(data, query = {}) {
     .sort((a, b) => cardTotal(b) - cardTotal(a) || a.label.localeCompare(b.label, 'zh-Hans-CN'));
 
   let list = base;
-  if (!isClosedTab && status) {
-    if (status === '__todo__') list = list.filter(isOpenTask);
-    else if (status === '__done__') list = list.filter((item) => item.status === 'done');
-    else if (status === '__overdue__') list = list.filter(overdueOf);
-    else if (status === '__today__') list = list.filter(todayOf);
-    // 今天要做的：截止日期在今天或更早（不含截止日期在未来的）
-    else if (status === '__due__') list = list.filter((item) => isOpenTask(item) && item.deadline && item.deadline <= today);
-    else if (status === '__todayDone__') list = list.filter((item) => item.status === 'done' && item.resolvedDate === today);
-    else list = list.filter((item) => item.status === status);
+  if (!isClosedTab && statusFilter.length) {
+    const statusSet = new Set(statusFilter);
+    list = list.filter((item) => {
+      if (statusSet.has('__todo__') && isOpenTask(item)) return true;
+      if (statusSet.has('__done__') && item.status === 'done') return true;
+      if (statusSet.has('__overdue__') && overdueOf(item)) return true;
+      if (statusSet.has('__today__') && todayOf(item)) return true;
+      // 今天要做的：截止日期在今天或更早（不含截止日期在未来的）
+      if (statusSet.has('__due__') && isOpenTask(item) && item.deadline && item.deadline <= today) return true;
+      if (statusSet.has('__todayDone__') && item.status === 'done' && item.resolvedDate === today) return true;
+      return statusSet.has(item.status);
+    });
   }
   if (q) list = list.filter((item) => String(item.title || '').toLowerCase().indexOf(q) >= 0);
 
@@ -739,7 +750,7 @@ export function apply(ctx, config = {}) {
     };
   };
   const calendarFeedTask = async () => {
-    const tasks = await cached('calendar-feed-tasks', 3 * 60 * 1000, () => client.myTasks());
+    const tasks = client.filterDeletedTasks(await cached('calendar-feed-tasks', 3 * 60 * 1000, () => client.myTasks()));
     return buildCalendarFeed(tasks, { baseUrl: settings.baseUrl, name: '禅道任务' });
   };
   let calendarServer = null;
@@ -1144,6 +1155,73 @@ export function apply(ctx, config = {}) {
     },
   };
 
+  const toolsService = ctx.get('tools');
+  let nativeToolDefinitions = null;
+  const buildNativeToolDefinitions = () => {
+    if (nativeToolDefinitions) return nativeToolDefinitions;
+    if (typeof client.projects !== 'function') return [];
+    nativeToolDefinitions = createZenTaoTools({
+      client,
+      statusOptions: STATUS_OPTIONS,
+      changeStatus: (body) => changeStatus(client, body, STATUS_OPTIONS),
+      createItem: (body) => createItem(client, body),
+      invalidate,
+    });
+    return nativeToolDefinitions;
+  };
+  const cliTool = createZenTaoCliTool({
+    cliPath: config.zentaoCliPath,
+    pythonPath: config.zentaoCliPython,
+  });
+  const agentToolDefinitions = () => {
+    const list = [];
+    try {
+      for (const definition of buildNativeToolDefinitions()) list.push(definition);
+    } catch (error) {
+      console.warn('[zentao] building native tools failed:', error && error.message ? error.message : error);
+    }
+    if (cliTool) list.push(cliTool);
+    try {
+      const service = ctx.get('tools');
+      if (service && (typeof service.getAll === 'function' || typeof service.list === 'function')) {
+        const raw = typeof service.getAll === 'function' ? service.getAll() : service.list();
+        let entries = [];
+        if (Array.isArray(raw)) entries = raw;
+        else if (raw instanceof Map) entries = Array.from(raw.values());
+        else if (raw && typeof raw[Symbol.iterator] === 'function') entries = Array.from(raw);
+        else if (raw && typeof raw === 'object') entries = Object.values(raw);
+        for (const definition of entries) {
+          if (
+            definition &&
+            typeof definition.name === 'string' &&
+            definition.name.startsWith('mcp__') &&
+            typeof definition.execute === 'function'
+          ) {
+            list.push(definition);
+          }
+        }
+      }
+    } catch (error) {
+      console.warn('[zentao] collecting MCP tools failed:', error && error.message ? error.message : error);
+    }
+    const seen = new Set();
+    return list.filter((definition) => {
+      if (!definition || typeof definition.name !== 'string' || seen.has(definition.name)) return false;
+      seen.add(definition.name);
+      return true;
+    });
+  };
+
+  // Expose the registered ZenTao capabilities to the native agent.
+  if (toolsService && typeof toolsService.register === 'function' && typeof client.projects === 'function') {
+    try {
+      for (const definition of buildNativeToolDefinitions()) toolsService.register(definition);
+    } catch (error) {
+      // Tools must never stop the panel from loading.
+      console.warn('[zentao] tool registration failed:', error && error.message ? error.message : error);
+    }
+  }
+
   const engine = createChatEngine({
     get llm() {
       return directLlm || ctx.get('llm');
@@ -1171,6 +1249,7 @@ export function apply(ctx, config = {}) {
     },
     changeStatus: (body) => changeStatus(client, body, STATUS_OPTIONS),
     planMemo,
+    tools: agentToolDefinitions,
     createTask: async (body) => {
       const result = await client.createTask(body);
       invalidate('items:');
@@ -1179,24 +1258,6 @@ export function apply(ctx, config = {}) {
       return result;
     },
   });
-
-  // Expose the registered ZenTao capabilities to the native agent.
-  const toolsService = ctx.get('tools');
-  if (toolsService && typeof toolsService.register === 'function' && typeof client.projects === 'function') {
-    try {
-      const definitions = createZenTaoTools({
-        client,
-        statusOptions: STATUS_OPTIONS,
-        changeStatus: (body) => changeStatus(client, body, STATUS_OPTIONS),
-        createItem: (body) => createItem(client, body),
-        invalidate,
-      });
-      for (const definition of definitions) toolsService.register(definition);
-    } catch (error) {
-      // Tools must never stop the panel from loading.
-      console.warn('[zentao] tool registration failed:', error && error.message ? error.message : error);
-    }
-  }
 
   // 一次会话内的创建结果备忘（token → 结果），用于中断重试时幂等返回
 const taskCreateMemo = new Map();
@@ -1259,7 +1320,29 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
         /* keep create-form options when the team page is unavailable */
       }
     }
-    const productId = Number((options.product.find((o) => o.selected) || options.product[0] || {}).value || 0);
+    try {
+      const assignable = await client.assignOptions(kind, 0, executionId);
+      const all = new Map();
+      for (const user of [...(assigned || []), ...(assignable && assignable.users ? assignable.users : [])]) {
+        if (user && user.value && user.value !== 'closed' && !all.has(String(user.value))) all.set(String(user.value), user);
+      }
+      assigned = [...all.values()];
+    } catch (error) {
+      /* keep create-form options when the account table is unavailable */
+    }
+    let productOptions = (options.product || [])
+      .map((p) => ({ value: Number(p.value), label: String(p.label || '') }))
+      .filter((p) => p.value > 0);
+    if (!productOptions.length) {
+      try {
+        const resolved = await client.executionProductOptions(executionId, projectId);
+        productOptions = (resolved.products || []).map((p) => ({ value: Number(p.value), label: String(p.label || '') }));
+      } catch (error) {
+        productOptions = [];
+      }
+    }
+    const selectedProduct = Number((options.product || []).find((o) => o.selected)?.value || 0);
+    const productId = (productOptions.find((p) => p.value === selectedProduct) || productOptions[0] || { value: 0 }).value || 0;
     const priorities = [1, 2, 3, 4].map((n) => ({ value: String(n), label: 'P' + n }));
     const users = assigned
       .map((u) => ({ value: u.value, label: String(u.label || u.value).replace(/^[A-Za-z]:/, '') }))
@@ -1269,7 +1352,7 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
       projectId: Number(projectId) || 0,
       kind,
       productId,
-      products: options.product.map((p) => ({ value: Number(p.value), label: p.label })),
+      products: productOptions,
       modules: options.module
         .map((m) => ({ value: Number(m.value), label: m.label }))
         .filter((m) => m.value > 0),
@@ -1386,7 +1469,11 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
         const perExecPrefix = { story: 'team-story-exec:', task: 'team-exec:', bug: 'team-bug-exec:' }[type];
         if (perExecPrefix) {
           const perExec = client.taskCache.get(perExecPrefix + executionId);
-          if (perExec && Array.isArray(perExec.value) && perExec.value.length) return perExec.value;
+          if (perExec && Array.isArray(perExec.value) && perExec.value.length) {
+            // 旧版 teamBugs 缓存里的 BUG 行没有 type/resolution；没有这些字段就重新取。
+            const valid = type !== 'bug' || perExec.value.every((row) => row && row.type === 'bug' && Object.prototype.hasOwnProperty.call(row, 'resolution'));
+            if (valid) return perExec.value;
+          }
         }
         const allKey = type === 'story' ? 'team-stories-all' : type === 'bug' ? 'team-bugs-all' : '';
         if (!allKey) return null;
@@ -1400,7 +1487,11 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
           if (type !== 'story' || !Array.isArray(row.iterations)) return false;
           return row.iterations.some((text) => String(text).includes('#' + target));
         });
-        return hit.length ? hit : null;
+        if (!hit.length) return null;
+        if (type === 'bug') {
+          return hit.every((row) => row && row.type === 'bug' && Object.prototype.hasOwnProperty.call(row, 'resolution')) ? hit : null;
+        }
+        return hit;
       };
       if (!fresh) {
         const cachedRows = fromAggregateCache();
@@ -1496,9 +1587,10 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
 
     if (method === 'GET' && path === 'team-bugs') {
       const fresh = url.searchParams.get('fresh') === '1';
+      const force = url.searchParams.get('force') === '1';
       try {
         const data = fresh
-          ? await client.refreshTeamBugs()
+          ? await client.refreshTeamBugs(force)
           : await cached('team-bugs', 3 * 60 * 1000, () => client.teamBugs());
         if (fresh) cache.set('team-bugs', { at: Date.now(), value: data });
         return json(res, 200, Object.assign({ ok: true }, data));
@@ -1516,7 +1608,13 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
       const fresh = url.searchParams.get('fresh') === '1';
       const key = `burn:${from}:${to}`;
       try {
-        const data = fresh ? await client.burnDown(from, to) : await cached(key, 5 * 60 * 1000, () => client.burnDown(from, to));
+        // 这三张趋势图只给高层管理看，且口径是团队总人数/任务数，不是当前账号个人数据。
+        const briefHit = cache.get(briefCacheKey());
+        const brief = briefHit && briefHit.value ? briefHit.value : await refreshTeamBrief();
+        if (!brief || brief.isTop !== true) {
+          return json(res, 200, { ok: true, restricted: true, from, to, days: [] });
+        }
+        const data = fresh ? await client.closedByDay(from, to) : await cached(key, 5 * 60 * 1000, () => client.closedByDay(from, to));
         if (fresh) cache.set(key, { at: Date.now(), value: data });
         return json(res, 200, Object.assign({ ok: true }, data));
       } catch (error) {
@@ -1555,7 +1653,15 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
 
     if (method === 'GET' && path === 'team-tasks') {
       const fresh = url.searchParams.get('fresh') === '1';
-      const query = Object.fromEntries(url.searchParams.entries());
+      const query = {};
+      for (const [key, value] of url.searchParams.entries()) {
+        if (key === 'member' || key === 'execution' || key === 'status') {
+          if (!Array.isArray(query[key])) query[key] = [];
+          query[key].push(value);
+        } else {
+          query[key] = value;
+        }
+      }
       try {
         if (fresh) {
           if (tasksRefreshing) await tasksRefreshing;
@@ -1787,8 +1893,9 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
             myTasksRefreshing = client
               .myTasks(true)
               .then((value) => {
-                cache.set('my-tasks', { at: Date.now(), value });
-                return value;
+                const visible = client.filterDeletedTasks(value);
+                cache.set('my-tasks', { at: Date.now(), value: visible });
+                return visible;
               })
               .finally(() => {
                 myTasksRefreshing = null;
@@ -1804,7 +1911,7 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
         if (hit) {
           // 过期就后台刷新，先把旧数据秒回，日历不再等统计。
           if (Date.now() - hit.at > MY_TASKS_TTL) refreshMyTasks().catch(() => {});
-          return json(res, 200, { ok: true, tasks: hit.value, cached: true });
+          return json(res, 200, { ok: true, tasks: client.filterDeletedTasks(hit.value), cached: true });
         }
         const tasks = await refreshMyTasks();
         return json(res, 200, { ok: true, tasks });
@@ -1826,6 +1933,10 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
       const executionId = Number(url.searchParams.get('executionId') || 0);
       if (!executionId) return json(res, 400, { ok: false, error: 'executionId required' });
       try {
+        // 创建需求/BUG 的指派人下拉应使用禅道用户表，而不是从任务反推成员
+        //（空迭代或团队未维护时，taskTeam 只会兜底返回当前账号）。
+        const allUsers = await client.assignableUsers().catch(() => []);
+        if (allUsers.length) return json(res, 200, { ok: true, users: allUsers });
         // 快路径：团队任务列表已经把该迭代的任务拉下来了，直接从缓存里的指派人反推，
         // 不再为了一个下拉框单独去请求 executions/{id}/tasks（22.7 单请求 1–6 秒）。
         const cachedRows = client.taskCache && client.taskCache.get(`team-exec:${executionId}`);
@@ -2347,6 +2458,8 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
       if (!id) return json(res, 400, { ok: false, error: 'id required' });
       try {
         const data = await client.deleteTask(id);
+        invalidate('my-tasks');
+        invalidate('calendar-feed-tasks');
         invalidate('team-tasks');
         invalidate('team-brief');
         invalidate('dashboard');
@@ -2421,8 +2534,16 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
     if (method === 'POST' && path === 'bug-status') {
       const body = JSON.parse((await readBody(req)) || '{}');
       try {
-        const result = await client.setBugStatus(Number(body.id), String(body.statusKey || ''));
+        const result = await client.setBugStatus(
+          Number(body.id),
+          String(body.statusKey || ''),
+          Number(body.executionId) || 0,
+        );
         invalidate('items:');
+        invalidate('team-bugs');
+        invalidate('team-brief');
+        invalidate('dashboard');
+        invalidate('burn:');
         invalidate('tree');
         invalidate('exec:');
         return json(res, 200, Object.assign({ ok: true }, result));
@@ -2446,7 +2567,8 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
       const type = url.searchParams.get('type') === 'bug' ? 'bug' : 'story';
       const id = Number(url.searchParams.get('id') || 0);
       if (!id) return json(res, 400, { ok: false, error: 'id required' });
-      const data = await cached(`assign:${type}:${id}`, 30000, () => client.assignOptions(type, id));
+      const executionId = Number(url.searchParams.get('executionId') || 0);
+      const data = await cached(`assign:${type}:${id}`, 30000, () => client.assignOptions(type, id, executionId));
       return json(res, 200, {
         ok: true,
         type,
@@ -2618,6 +2740,15 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
       const result = await createItem(client, body);
       invalidate('items:');
       invalidate('tree');
+      if (result && result.ok !== false && body.kind === 'story') {
+        invalidate('team-stories');
+        invalidate('team-brief');
+        invalidate('dashboard');
+        if (typeof client.clearStoriesCache === 'function') client.clearStoriesCache();
+        for (const cacheKey of [...client.taskCache.keys()]) {
+          if (String(cacheKey).startsWith('team-story-exec:')) client.taskCache.delete(cacheKey);
+        }
+      }
       return json(res, 200, result);
     }
 
