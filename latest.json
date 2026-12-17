@@ -1,7 +1,7 @@
 {
-  "version": "0.2.37",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.37.zip",
-  "notes": "悬浮窗支持 MCP/CLI 工具调用；仪表盘卡片支持拖拽缩放、显示隐藏和恢复默认；新增今日任务、延期任务、当日完成排行榜与本周趋势图；修复 BUG 方案为空、日历删除任务复活、需求指派与刷新、BUG 状态刷新等问题。",
-  "sha256": "0a4cc00f096ec9aeef24565325abc868646aa40217736c3a783c77e3d30b9db0",
-  "size": 878037
+  "version": "0.2.38",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.38.zip",
+  "notes": "仪表盘今日完成任务排行榜支持按「已完成 / 已关闭」点击跳转并显示合计，三张个人卡片对所有角色可见；卡片滚动条改为滚动时显示；排行榜移除姓名前的头像。",
+  "sha256": "db900276f857cbe6300547953f04c930e4d2d60b7bd478db65d5deb3d557c7a6",
+  "size": 879449
 }

@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION_FALLBACK = 'v0.2.37';
+    const PLUGIN_VERSION_FALLBACK = 'v0.2.38';
     const normalizePluginVersion = (value) => {
       const text = String(value || '').trim();
       return text ? (text.startsWith('v') || text.startsWith('V') ? text : 'v' + text) : '';
@@ -1968,6 +1968,7 @@ window.__ModuleLoader__.load({
       const iterSeqRef = useRef(0);
       const iterPollRef = useRef(0);
       const teamFreshAtRef = useRef(0);
+      const dashScrollTimersRef = useRef(new Map());
       const [teamColWidths, setTeamColWidths] = useState(() => {
         try {
           const saved = JSON.parse(localStorage.getItem('dsh-zentao-team-col-widths-v1') || '{}');
@@ -2479,6 +2480,18 @@ window.__ModuleLoader__.load({
         window.addEventListener('pointermove', onMove);
         window.addEventListener('pointerup', finish);
         window.addEventListener('pointercancel', finish);
+      };
+      const handleDashWidgetScroll = (event) => {
+        const widget = event.currentTarget;
+        if (!widget || !widget.classList) return;
+        widget.classList.add('zt-dash-scrolling');
+        const timers = dashScrollTimersRef.current;
+        const existing = timers.get(widget);
+        if (existing) clearTimeout(existing);
+        timers.set(widget, setTimeout(() => {
+          timers.delete(widget);
+          widget.classList.remove('zt-dash-scrolling');
+        }, 800));
       };
       const dashDropClass = (group, key) =>
         dashDrop && dashDrop.group === group && dashDrop.key === key ? ' zt-dash-drop-target' : '';
@@ -10453,6 +10466,20 @@ window.__ModuleLoader__.load({
           setView('team');
           return;
         }
+        if (go.kind === 'tasks-closed-by') {
+          const from = go.from || '';
+          const to = go.to || from;
+          const next = { member: go.member ? [go.member] : [], execution: [], start: from, end: to, q: '' };
+          const sort = { key: 'resolvedDate', dir: -1 };
+          if (view !== 'team') jumpReturnRef.current = view;
+          setClosedFilters(next);
+          setTeamTab('closed');
+          setClosedPage(1);
+          setClosedSort(sort);
+          loadTeamTasks(false, { tab: 'closed', filters: next, page: 1, sort, pageSize: teamPageSize });
+          setView('team');
+          return;
+        }
         if (go.kind === 'tasks-open') {
           const next = { member: go.member ? [go.member] : [], execution: [], status: go.status ? [go.status] : [], start: '', end: '', q: '' };
           if (view !== 'team') jumpReturnRef.current = view;
@@ -10987,9 +11014,24 @@ window.__ModuleLoader__.load({
 
       const renderDoneLeaderboard = () => {
         const data = teamBrief.data;
-        if (!data || data.isTop !== true) return null;
-        const rows = Array.isArray(data.doneLeaderboard) ? data.doneLeaderboard : [];
-        const total = rows.reduce((sum, row) => sum + (Number(row.count) || 0), 0);
+        if (!data || !Array.isArray(data.doneLeaderboard)) return null;
+        const rows = (Array.isArray(data.doneLeaderboard) ? data.doneLeaderboard : [])
+          .map((row) => {
+            const done =
+              row && row.done !== undefined && row.done !== null
+                ? Number(row.done) || 0
+                : Number(row && row.count) || 0;
+            const closed = Number(row && row.closed) || 0;
+            return Object.assign({}, row, { done, closed, count: done + closed });
+          })
+          .sort(
+            (a, b) =>
+              b.count - a.count ||
+              String(a.name || '').localeCompare(String(b.name || ''), 'zh-Hans-CN'),
+          );
+        const totalDone = rows.reduce((sum, row) => sum + row.done, 0);
+        const totalClosed = rows.reduce((sum, row) => sum + row.closed, 0);
+        const total = totalDone + totalClosed;
         const medals = ['🥇', '🥈', '🥉'];
         const medalLabels = ['金牌', '银牌', '铜牌'];
         const now = new Date();
@@ -11010,7 +11052,7 @@ window.__ModuleLoader__.load({
               h(
                 'p',
                 { className: 'zt-rank-hint' },
-                todayText + ' · 团队今天共完成 ' + total + ' 个任务',
+                todayText + ' · 按已完成 + 已关闭总数排名',
               ),
             ),
             h('span', { className: 'zt-rank-badge' }, '今日榜单'),
@@ -11023,11 +11065,19 @@ window.__ModuleLoader__.load({
                   const rank = index + 1;
                   const top = rank <= 3;
                   const name = String(row.name || '未指派');
-                  const count = Number(row.count) || 0;
+                  const done = Number(row.done) || 0;
+                  const closed = Number(row.closed) || 0;
                   const account = String(row.account || '').trim();
                   const openDoneTasks = () =>
                     jumpFromBrief({
                       kind: 'tasks-done-by',
+                      member: account,
+                      from: todayKey,
+                      to: todayKey,
+                    });
+                  const openClosedTasks = () =>
+                    jumpFromBrief({
+                      kind: 'tasks-closed-by',
                       member: account,
                       from: todayKey,
                       to: todayKey,
@@ -11037,16 +11087,17 @@ window.__ModuleLoader__.load({
                     {
                       key: (row.account || 'name:' + name) + '-' + index,
                       className: 'zt-rank-row' + (top ? ' zt-rank-row-top zt-rank-row-' + rank : ''),
-                      title: '第 ' + rank + ' 名 · ' + name + ' · 完成 ' + count + ' 个任务',
-                      role: 'button',
-                      tabIndex: 0,
+                      title:
+                        '第 ' +
+                        rank +
+                        ' 名 · ' +
+                        name +
+                        ' · 已完成 ' +
+                        done +
+                        ' 个 · 已关闭 ' +
+                        closed +
+                        ' 个',
                       draggable: false,
-                      onClick: openDoneTasks,
-                      onKeyDown: (event) => {
-                        if (event.key !== 'Enter' && event.key !== ' ') return;
-                        event.preventDefault();
-                        openDoneTasks();
-                      },
                     },
                     top
                       ? h(
@@ -11055,18 +11106,52 @@ window.__ModuleLoader__.load({
                           medals[index],
                         )
                       : h('span', { className: 'zt-rank-num', 'aria-label': '第 ' + rank + ' 名' }, String(rank)),
-                    h('span', { className: 'zt-rank-avatar', 'aria-hidden': true }, name.slice(0, 1)),
                     h('span', { className: 'zt-rank-name' }, name),
                     h(
                       'span',
-                      { className: 'zt-rank-count-wrap' },
-                      h('strong', { className: 'zt-rank-count' }, String(count)),
-                      h('span', { className: 'zt-rank-unit' }, '个'),
+                      { className: 'zt-rank-metrics' },
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'zt-rank-metric zt-rank-metric-done',
+                          title: '查看 ' + name + ' 今日已完成任务',
+                          'aria-label': '查看 ' + name + ' 今日已完成 ' + done + ' 个任务',
+                          onClick: openDoneTasks,
+                        },
+                        h('span', { className: 'zt-rank-metric-label' }, '已完成'),
+                        h('strong', { className: 'zt-rank-metric-value' }, String(done)),
+                      ),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'zt-rank-metric zt-rank-metric-closed',
+                          title: '查看 ' + name + ' 今日已关闭任务',
+                          'aria-label': '查看 ' + name + ' 今日已关闭 ' + closed + ' 个任务',
+                          onClick: openClosedTasks,
+                        },
+                        h('span', { className: 'zt-rank-metric-label' }, '已关闭'),
+                        h('strong', { className: 'zt-rank-metric-value' }, String(closed)),
+                      ),
                     ),
                   );
                 }),
               )
             : h('div', { className: 'zt-rank-empty' }, teamBrief.loading ? '正在统计今日完成情况…' : '暂无团队成员'),
+          rows.length
+            ? h(
+                'div',
+                { className: 'zt-rank-total' },
+                h('span', { className: 'zt-rank-total-label' }, '合计'),
+                h(
+                  'span',
+                  { className: 'zt-rank-total-detail' },
+                  '已完成 ' + totalDone + ' · 已关闭 ' + totalClosed,
+                ),
+                h('strong', { className: 'zt-rank-total-value' }, total + ' 个'),
+              )
+            : null,
         );
       };
 
@@ -11277,6 +11362,7 @@ window.__ModuleLoader__.load({
                 onDragOver: dragOverDash('widgets', item.key),
                 onDrop: dropDash('widgets', item.key),
                 onDragEnd: endDashDrag,
+                onScroll: handleDashWidgetScroll,
                 style: { gridColumn: 'span ' + widthCols, height: height ? height + 'px' : undefined },
                 className:
                   'zt-dash-widget' +
@@ -18334,6 +18420,18 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-dash-widget:active{cursor:grabbing}
 .zt-dash-widget-sized > *:not(.zt-dash-card-menu-wrap):not(.zt-dash-resize-handle){height:100%;box-sizing:border-box;overflow:auto;scrollbar-width:thin}
 .zt-dash-widget.zt-dash-resizing{outline:2px solid var(--td-brand-color);outline-offset:2px}
+.zt-main-dashboard .zt-dash-widget,
+.zt-main-dashboard .zt-dash-widget *{scrollbar-width:none}
+.zt-main-dashboard .zt-dash-widget::-webkit-scrollbar,
+.zt-main-dashboard .zt-dash-widget *::-webkit-scrollbar{width:0;height:0;display:none}
+.zt-main-dashboard .zt-dash-widget.zt-dash-scrolling,
+.zt-main-dashboard .zt-dash-widget.zt-dash-scrolling *{scrollbar-width:thin}
+.zt-main-dashboard .zt-dash-widget.zt-dash-scrolling::-webkit-scrollbar,
+.zt-main-dashboard .zt-dash-widget.zt-dash-scrolling *::-webkit-scrollbar{width:6px;height:6px;display:block}
+.zt-main-dashboard .zt-dash-widget.zt-dash-scrolling::-webkit-scrollbar-thumb,
+.zt-main-dashboard .zt-dash-widget.zt-dash-scrolling *::-webkit-scrollbar-thumb{background:var(--td-scrollbar-color);border-radius:11px}
+.zt-main-dashboard .zt-dash-widget.zt-dash-scrolling::-webkit-scrollbar-track,
+.zt-main-dashboard .zt-dash-widget.zt-dash-scrolling *::-webkit-scrollbar-track{background:transparent}
 .zt-dash-resize-handle{position:absolute;right:4px;bottom:4px;z-index:6;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--td-text-color-placeholder);cursor:nwse-resize;touch-action:none;opacity:.65;transition:opacity .15s,background .15s,color .15s}
 .zt-dash-resize-handle::after{content:'';width:9px;height:9px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;border-radius:0 0 2px 0}
 .zt-dash-resize-handle:hover,.zt-dash-resize-handle:focus-visible{opacity:1;color:var(--td-brand-color);background:var(--td-brand-color-light);outline:none}
@@ -18539,7 +18637,7 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-rank-hint{display:block;margin:3px 0 0;font-size:11px;color:var(--td-text-color-placeholder)}
 .zt-rank-badge{flex:0 0 auto;padding:2px 9px;border-radius:10px;background:color-mix(in srgb,var(--td-warning-color) 14%,var(--td-bg-color-container));color:var(--td-warning-color);font-size:11px;font-weight:600;line-height:18px;white-space:nowrap}
 .zt-rank-list{display:grid;grid-template-columns:1fr;gap:8px}
-.zt-rank-row{display:flex;align-items:center;gap:9px;min-width:0;padding:8px 11px 8px 9px;border:1px solid var(--td-component-stroke);border-radius:11px;background:var(--td-bg-color-container);transition:border-color .15s,box-shadow .15s;cursor:pointer}
+.zt-rank-row{display:flex;align-items:center;gap:9px;min-width:0;padding:8px 11px 8px 9px;border:1px solid var(--td-component-stroke);border-radius:11px;background:var(--td-bg-color-container);transition:border-color .15s,box-shadow .15s;cursor:default}
 .zt-rank-row:focus-visible{outline:2px solid var(--td-brand-color);outline-offset:2px}
 .zt-rank-row:hover{border-color:var(--td-border-level-2-color);box-shadow:0 2px 8px rgba(0,0,0,.08)}
 .zt-rank-row-top{background:linear-gradient(90deg,color-mix(in srgb,var(--td-brand-color) 8%,var(--td-bg-color-container)),var(--td-bg-color-container) 75%)}
@@ -18551,11 +18649,18 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-rank-row-3 .zt-rank-count{color:#b86e3a}
 .zt-rank-medal{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;font-size:18px;line-height:1}
 .zt-rank-num{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:var(--td-bg-color-secondarycontainer);color:var(--td-text-color-secondary);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
-.zt-rank-avatar{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:var(--td-brand-color-light);color:var(--td-text-color-brand);font-size:12px;font-weight:600}
 .zt-rank-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:500;color:var(--td-text-color-primary)}
-.zt-rank-count-wrap{flex:0 0 auto;display:inline-flex;align-items:baseline;gap:2px;white-space:nowrap}
-.zt-rank-count{font-size:16px;line-height:1;font-weight:700;color:var(--td-brand-color);font-variant-numeric:tabular-nums}
-.zt-rank-unit{font-size:11px;color:var(--td-text-color-placeholder)}
+.zt-rank-metrics{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.zt-rank-metric{display:inline-flex;align-items:baseline;gap:3px;padding:3px 8px;border:1px solid var(--td-component-stroke);border-radius:999px;background:var(--td-bg-color-container);color:var(--td-text-color-secondary);font:inherit;line-height:1;cursor:pointer;transition:border-color .15s,background .15s,box-shadow .15s}
+.zt-rank-metric:hover{border-color:var(--td-brand-color);background:var(--td-bg-color-container-hover);box-shadow:0 1px 4px rgba(0,0,0,.06)}
+.zt-rank-metric:focus-visible{outline:2px solid var(--td-brand-color);outline-offset:2px}
+.zt-rank-metric-label{font-size:11px}
+.zt-rank-metric-value{font-size:15px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--td-brand-color)}
+.zt-rank-metric-closed .zt-rank-metric-value{color:var(--td-success-color)}
+.zt-rank-total{display:flex;align-items:center;gap:8px;padding:9px 12px;border:1px dashed var(--td-component-stroke);border-radius:11px;background:var(--td-bg-color-secondarycontainer);font-size:12px;color:var(--td-text-color-secondary)}
+.zt-rank-total-label{font-weight:600;color:var(--td-text-color-primary)}
+.zt-rank-total-detail{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.zt-rank-total-value{font-size:16px;line-height:1;color:var(--td-brand-color);font-variant-numeric:tabular-nums}
 .zt-rank-empty{padding:14px 4px;font-size:12px;color:var(--td-text-color-placeholder)}
 .zt-dash-widget-sized > .zt-mytask-card{overflow:auto;scrollbar-width:thin}
 .zt-dash-widget-sized > .zt-mytask-card .zt-mytask-list{max-height:none;min-height:0;flex:1 1 auto}
