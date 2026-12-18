@@ -1,7 +1,7 @@
 {
-  "version": "0.2.39",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.39.zip",
-  "notes": "修复任务列表卡片缺少新建同事、任务视图/迭代视图/项目任务列表刷新按钮无法点击、迭代状态改为已关闭后闪回进行中；排行榜改为每人单独显示完成+关闭总数。",
-  "sha256": "c58d6af880f6f4de43322bd57e29e62ac6d17be00c9bc8752b94bb234db03b2e",
-  "size": 880013
+  "version": "0.2.40",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.40.zip",
+  "notes": "修复日历日/周/月视图新建任务后不能立即显示、选择过去日期新建任务报 HTTP 400、周/月视图拖到更早日期报 400；月视图支持勾选完成，周/月视图支持取消完成回到进行中；新建任务标题输入框支持回车提交。",
+  "sha256": "28e71151b1c76749ef67dba3872269ad759d70c9765dff1acdffbc6e50eff4dd",
+  "size": 881708
 }

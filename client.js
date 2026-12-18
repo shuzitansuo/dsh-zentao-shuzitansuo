@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION_FALLBACK = 'v0.2.39';
+    const PLUGIN_VERSION_FALLBACK = 'v0.2.40';
     const normalizePluginVersion = (value) => {
       const text = String(value || '').trim();
       return text ? (text.startsWith('v') || text.startsWith('V') ? text : 'v' + text) : '';
@@ -2558,6 +2558,8 @@ window.__ModuleLoader__.load({
 
       const myTasksRef = useRef(myTasks);
       const deletedTaskIdsRef = useRef(new Set());
+      const createdTaskRowsRef = useRef(new Map());
+      const myTasksSeqRef = useRef(0);
       useEffect(() => {
         myTasksRef.current = myTasks;
       }, [myTasks]);
@@ -3635,6 +3637,8 @@ window.__ModuleLoader__.load({
       }, []);
 
       const loadMyTasks = useCallback(async (fresh = false) => {
+        const seq = myTasksSeqRef.current + 1;
+        myTasksSeqRef.current = seq;
         setMyTasks((prev) => Object.assign({}, prev, { loading: true, error: '' }));
         try {
           // 时间戳同时绕过浏览器 HTTP 缓存；fresh=1 让宿主跳过 60 秒缓存
@@ -3651,6 +3655,19 @@ window.__ModuleLoader__.load({
             }
             return Object.assign({}, task, override.patch);
           });
+          if (createdTaskRowsRef.current.size) {
+            const present = new Set(tasks.map((task) => String(task.id)));
+            for (const [id, row] of [...createdTaskRowsRef.current]) {
+              if (present.has(id)) {
+                createdTaskRowsRef.current.delete(id);
+              } else if (deletedTaskIdsRef.current.has(id)) {
+                createdTaskRowsRef.current.delete(id);
+              } else {
+                tasks.unshift(row);
+              }
+            }
+          }
+          if (seq !== myTasksSeqRef.current) return;
           setMyTasks({ loading: false, error: '', tasks });
           try {
             localStorage.setItem('dsh-zentao-my-tasks-v1', JSON.stringify({ at: Date.now(), tasks }));
@@ -3658,6 +3675,7 @@ window.__ModuleLoader__.load({
             /* 配额满就跳过快照 */
           }
         } catch (error) {
+          if (seq !== myTasksSeqRef.current) return;
           setMyTasks((prev) => Object.assign({}, prev, { loading: false, error: error.message }));
         }
       }, []);
@@ -4854,7 +4872,12 @@ window.__ModuleLoader__.load({
       const moveTaskDeadline = async (task, date) => {
         if (!task || !date || task.deadline === date) return;
         setMyTasks((prev) => Object.assign({}, prev, {
-          tasks: prev.tasks.map((item) => (item.id === task.id ? Object.assign({}, item, { deadline: date }) : item)),
+          tasks: prev.tasks.map((item) => {
+            if (item.id !== task.id) return item;
+            const patch = { deadline: date };
+            if (item.estStarted && item.estStarted > date) patch.estStarted = date;
+            return Object.assign({}, item, patch);
+          }),
         }));
         try {
           const res = await api('/zentao/api/task-deadline', {
@@ -5321,6 +5344,7 @@ window.__ModuleLoader__.load({
               assignedTo: taskModal.assignedTo,
               priority: Number(taskModal.priority) || 3,
               deadline: taskModal.deadline || taskModal.date,
+              estStarted: taskModal.deadline || taskModal.date,
               executionId: iteration.id,
               projectId: iteration.projectId,
               storyId: Number(taskModal.storyId) || 0,
@@ -5330,9 +5354,42 @@ window.__ModuleLoader__.load({
           if (taskModal.dayView && taskModal.startTime !== null && created.id) {
             setCalendarDayTimes((prev) => Object.assign({}, prev, { [String(created.id)]: taskModal.startTime }));
           }
+          if (created.id) {
+            const assignee = (taskModal.users || []).find(
+              (user) => String(user.value || user.account || '') === String(taskModal.assignedTo || ''),
+            );
+            const newRow = {
+              id: created.id,
+              type: 'task',
+              title,
+              status: 'wait',
+              statusText: '未开始',
+              deadline: taskModal.deadline || taskModal.date,
+              estStarted: taskModal.deadline || taskModal.date,
+              estimate: 0,
+              assignedTo: (assignee && (assignee.label || assignee.name || assignee.value || assignee.account)) || taskModal.assignedTo,
+              assignedToAccount: taskModal.assignedTo,
+              execution: Number(iteration.id) || 0,
+              project: Number(iteration.projectId) || 0,
+              executionId: iteration.id,
+              executionName: iteration.name,
+              projectId: iteration.projectId,
+              projectName: iteration.projectName || '',
+              assignedDate: '',
+              parent: 0,
+              done: false,
+              url: `/task-view-${created.id}.html`,
+            };
+            createdTaskRowsRef.current.set(String(created.id), newRow);
+            myTasksSeqRef.current += 1;
+            setMyTasks((prev) => {
+              const tasks = (prev.tasks || []).filter((item) => String(item.id) !== String(created.id));
+              return Object.assign({}, prev, { loading: false, tasks: [newRow].concat(tasks) });
+            });
+          }
           setTaskModal(null);
           setActionError('已创建任务「' + title + '」');
-          loadMyTasks(false);
+          loadMyTasks(true);
           // 团队视图/详情面板的重算放到 2.5 秒后，避免刚提交完就和后台刷新抢带宽（禅道单请求 1–3 秒）
           setTimeout(() => {
             loadDashboard(false);
@@ -5468,6 +5525,7 @@ window.__ModuleLoader__.load({
         let done = 0;
         let cursor = 0;
         const failures = [];
+        const createdRows = [];
         setTaskModal((prev) =>
           prev ? Object.assign({}, prev, { submitting: true, batchProgress: '0/' + total, error: '' }) : prev,
         );
@@ -5485,12 +5543,47 @@ window.__ModuleLoader__.load({
                   assignedTo: row.assignedTo,
                   priority: Number(taskModal.priority) || 3,
                   deadline: row.deadline,
+                  estStarted: row.deadline,
                   executionId: Number(row.executionId),
                   projectId: iteration ? iteration.projectId : Number(row.projectId) || 0,
                   storyId: 0,
                 }),
               });
               if (!res || !res.ok) throw new Error((res && res.error) || '创建任务失败');
+              const item = (res && res.result) || {};
+              if (item.id != null) {
+                const userList = (taskModal.batchUsers || {})[String(row.executionId)] || [];
+                const assignee = userList.find(
+                  (user) => String(user.value || user.account || '') === String(row.assignedTo || ''),
+                );
+                const projectId = iteration ? iteration.projectId : Number(row.projectId) || 0;
+                const newRow = {
+                  id: item.id,
+                  type: 'task',
+                  title: String(row.title || '').trim(),
+                  status: 'wait',
+                  statusText: '未开始',
+                  deadline: row.deadline,
+                  estStarted: row.deadline,
+                  estimate: 0,
+                  assignedTo:
+                    (assignee && (assignee.label || assignee.name || assignee.value || assignee.account)) ||
+                    row.assignedTo,
+                  assignedToAccount: row.assignedTo,
+                  execution: Number(row.executionId) || 0,
+                  project: Number(projectId) || 0,
+                  executionId: Number(row.executionId) || 0,
+                  executionName: iteration ? iteration.name || '' : '',
+                  projectId: Number(projectId) || 0,
+                  projectName: iteration ? iteration.projectName || '' : '',
+                  assignedDate: '',
+                  parent: 0,
+                  done: false,
+                  url: `/task-view-${item.id}.html`,
+                };
+                createdRows.push(newRow);
+                createdTaskRowsRef.current.set(String(item.id), newRow);
+              }
             } catch (error) {
               failures.push(Object.assign({}, row, { error: error.message }));
             } finally {
@@ -5502,10 +5595,18 @@ window.__ModuleLoader__.load({
           }
         };
         await Promise.all(Array.from({ length: Math.min(3, total) }, () => worker()));
+        if (createdRows.length) {
+          myTasksSeqRef.current += 1;
+          setMyTasks((prev) => {
+            const existing = new Set((prev.tasks || []).map((task) => String(task.id)));
+            const add = createdRows.filter((task) => !existing.has(String(task.id)));
+            return Object.assign({}, prev, { loading: false, tasks: add.concat(prev.tasks || []) });
+          });
+          loadMyTasks(true);
+          loadDashboard(false);
+        }
         if (!failures.length) {
           setTaskModal(null);
-          loadMyTasks(true);
-          loadDashboard(true);
           if (view === 'team') loadTeamTasks(true, { force: true });
           if (selection.executionId && rows.some((row) => String(row.executionId) === String(selection.executionId))) {
             loadItems(selection.executionId, true);
@@ -8059,26 +8160,36 @@ window.__ModuleLoader__.load({
                 setCalendarDayDurations((prev) => Object.assign({}, prev, { [String(item.id)]: span }));
               }
               created += 1;
-              createdRows.push({
+              const estimate =
+                parsed.startTime != null && parsed.endTime != null
+                  ? Math.max(0.25, Math.round(((parsed.endTime - parsed.startTime) / 60) * 4) / 4)
+                  : parsed.startTime != null
+                    ? 0.5
+                    : 0;
+              const newRow = {
                 id: item.id,
+                type: 'task',
                 title,
                 status: 'wait',
                 statusText: '未开始',
                 deadline,
                 estStarted: deadline,
-                estimate:
-                  parsed.startTime != null && parsed.endTime != null
-                    ? Math.max(0.25, Math.round(((parsed.endTime - parsed.startTime) / 60) * 4) / 4)
-                    : parsed.startTime != null
-                      ? 0.5
-                      : 0,
+                estimate,
                 assignedTo: me.realname || me.account,
                 assignedToAccount: me.account,
+                execution: Number(target.id) || 0,
+                project: Number(target.projectId) || 0,
                 executionId: target.id,
                 executionName: target.name,
                 projectId: target.projectId,
                 projectName: target.projectName || '',
-              });
+                assignedDate: '',
+                parent: 0,
+                done: false,
+                url: item.id != null ? `/task-view-${item.id}.html` : '',
+              };
+              createdRows.push(newRow);
+              if (item.id != null) createdTaskRowsRef.current.set(String(item.id), newRow);
             } catch (error) {
               failed.push(raw);
               const message = error && error.message ? error.message : String(error);
@@ -8100,10 +8211,11 @@ window.__ModuleLoader__.load({
             // 先把新任务插到本地列表里（日历立刻能看到），再让宿主在后台刷新；
             // 不再 await 全量刷新，否则添加待办要等几十秒。
             if (createdRows.length) {
+              myTasksSeqRef.current += 1;
               setMyTasks((prev) => {
                 const existing = new Set((prev.tasks || []).map((row) => String(row.id)));
                 const add = createdRows.filter((row) => !existing.has(String(row.id)));
-                return Object.assign({}, prev, { tasks: add.concat(prev.tasks || []) });
+                return Object.assign({}, prev, { loading: false, tasks: add.concat(prev.tasks || []) });
               });
             }
             // 新任务已经乐观插入列表，界面至此就算完成；后台刷新延后 1.2 秒再做，
@@ -8467,10 +8579,12 @@ window.__ModuleLoader__.load({
                             type: 'checkbox',
                             className: 'zt-cal-task-check',
                             checked: Boolean(task.done),
-                            disabled: Boolean(task.done) || completingTasks.includes(task.id),
-                            'aria-label': '标记完成：' + task.title,
+                            disabled: completingTasks.includes(task.id),
+                            title: task.done ? '点击改回「进行中」' : '标记完成',
+                            'aria-label': (task.done ? '改回进行中：' : '标记完成：') + task.title,
                             onClick: (event) => event.stopPropagation(),
-                            onChange: () => completeTask(task),
+                            onDoubleClick: (event) => event.stopPropagation(),
+                            onChange: () => (task.done ? reopenTask(task) : completeTask(task)),
                           }),
                       link,
                     );
@@ -8482,6 +8596,8 @@ window.__ModuleLoader__.load({
                       className: chipClass,
                       style: { '--zt-task-accent': iterAccentOf(task) },
                       title: task.title + (isInactive ? '（' + (task.statusText || '') + '）' : ''),
+                      'data-cal-date': key,
+                      'data-task-id': String(task.id),
                       draggable: !task.done,
                       onClick: (event) => {
                         event.stopPropagation();
@@ -8504,6 +8620,27 @@ window.__ModuleLoader__.load({
                         setDayTitleEdit({ id: task.id, value: task.title || '', saving: false });
                       },
                     },
+                    isInactive
+                      ? h(
+                          'span',
+                          {
+                            className: 'zt-cal-task-mark',
+                            title: task.statusText || '非活动任务',
+                            'aria-label': task.statusText || '非活动任务',
+                          },
+                          '❌',
+                        )
+                      : h('input', {
+                          type: 'checkbox',
+                          className: 'zt-cal-task-check',
+                          checked: Boolean(task.done),
+                          disabled: completingTasks.includes(task.id),
+                          title: task.done ? '点击改回「进行中」' : '标记完成',
+                          'aria-label': (task.done ? '改回进行中：' : '标记完成：') + task.title,
+                          onClick: (event) => event.stopPropagation(),
+                          onDoubleClick: (event) => event.stopPropagation(),
+                          onChange: () => (task.done ? reopenTask(task) : completeTask(task)),
+                        }),
                     dayTitleEdit && String(dayTitleEdit.id) === String(task.id)
                       ? h('input', {
                           className: 'zt-cal-task-title-input',
@@ -8524,7 +8661,7 @@ window.__ModuleLoader__.load({
                             }
                           },
                         })
-                      : task.title,
+                      : h('span', { className: 'zt-cal-task-title' }, task.title),
                   );
                 }),
             ),
@@ -9767,6 +9904,11 @@ window.__ModuleLoader__.load({
                   value: taskModal.title,
                   placeholder: '请输入任务标题',
                   autoFocus: true,
+                  onKeyDown: (event) => {
+                    if (event.key !== 'Enter' || event.isComposing || event.nativeEvent?.isComposing) return;
+                    event.preventDefault();
+                    submitTaskModal();
+                  },
                   onChange: (event) => {
                     const value = event.target.value;
                     // 标题先实时更新，避免输入卡顿
@@ -18796,7 +18938,10 @@ body[data-ds-dark-theme] .zt-root .zt-cal-today .zt-cal-day-num{background:var(-
 .zt-cal-task-link{display:block;color:inherit;background:transparent;border:0;padding:0;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .zt-cal-task-title-input{display:block;width:100%;min-width:0;height:16px;padding:0 2px;margin:0;border:1px solid var(--td-brand-color);border-radius:3px;background:var(--td-bg-color-container);font:inherit;font-size:inherit;line-height:14px;color:var(--td-text-color-primary);outline:none}
 .zt-cal-task-week{display:flex;align-items:flex-start;gap:6px;white-space:normal;padding:3px 7px;border-left:3px solid var(--zt-task-accent,var(--td-brand-color));background:color-mix(in srgb,var(--zt-task-accent,var(--td-brand-color)) 12%,transparent);color:var(--td-text-color-primary)}
-.zt-cal-task-month{padding:2px 7px;line-height:14px;font-size:11px;max-height:20px;flex:0 0 auto;border-left:3px solid var(--zt-task-accent,var(--td-brand-color));background:color-mix(in srgb,var(--zt-task-accent,var(--td-brand-color)) 12%,transparent);color:var(--td-text-color-primary)}
+.zt-cal-task-month{display:flex;align-items:center;gap:5px;padding:2px 7px;line-height:14px;font-size:11px;max-height:20px;flex:0 0 auto;white-space:nowrap;overflow:hidden;border-left:3px solid var(--zt-task-accent,var(--td-brand-color));background:color-mix(in srgb,var(--zt-task-accent,var(--td-brand-color)) 12%,transparent);color:var(--td-text-color-primary)}
+.zt-cal-task-month .zt-cal-task-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.zt-cal-task-month .zt-cal-task-check{width:12px;height:12px;margin:0}
+.zt-cal-task-month .zt-cal-task-title-input{flex:1;width:auto;min-width:0}
 .zt-cal-tasks-month .zt-cal-task-link{border-left-width:2px;padding:1px 6px}
 .zt-cal-task-week .zt-cal-task-link{flex:1;min-width:0;white-space:normal;word-break:break-all;max-height:32px;overflow:hidden}
 .zt-cal-task-check{width:13px;height:13px;margin:2px 0 0;flex:0 0 auto;accent-color:var(--td-brand-color);cursor:pointer}
