@@ -1,7 +1,7 @@
 {
-  "version": "0.2.41",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.41.zip",
-  "notes": "仪表盘卡片改用 12 列吸附栅格：可拖动移动、拖动右下角调整大小并自动保存，支持显示/隐藏与恢复默认，隐藏或当前角色不展示的卡片自动补位；今日任务/延期任务支持勾选完成与取消完成，已完成任务排在底部；悬浮助手可拖动并记住位置；日历周/月视图高度随窗口自适应，最小 560px。",
-  "sha256": "07bf794db0a0aa5299d45d9a1f1f492abeb4399d526fbe6521392e0b2de1c948",
-  "size": 884837
+  "version": "0.2.42",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.42.zip",
+  "notes": "修复 BUG、需求、任务、测试单、测试报告等列表标题链接打开禅道首页的问题，统一改为禅道 22.x 详情页地址；仪表盘、我的待办和通知等入口同步修正。",
+  "sha256": "cc793b6269355aba4380412691a346968424a23b527cb708dc183411fd376ea7",
+  "size": 885643
 }

@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION_FALLBACK = 'v0.2.41';
+    const PLUGIN_VERSION_FALLBACK = 'v0.2.42';
     const normalizePluginVersion = (value) => {
       const text = String(value || '').trim();
       return text ? (text.startsWith('v') || text.startsWith('V') ? text : 'v' + text) : '';
@@ -20,6 +20,42 @@ window.__ModuleLoader__.load({
     const LEFT_MIN_WIDTH = 260;
     const LEFT_DEFAULT_WIDTH = 300;
     const CONTEXT_LABEL = { project: '项目', execution: '迭代', story: '需求', bug: 'BUG' };
+    const viewPath = (module, param, id) =>
+      '/index.php?m=' + module + '&f=view&' + param + '=' + encodeURIComponent(String(id == null ? '' : id));
+    const taskViewPath = (id) => viewPath('task', 'taskID', id);
+    const bugViewPath = (id) => viewPath('bug', 'bugID', id);
+    const storyViewPath = (id) => viewPath('story', 'storyID', id);
+    const testtaskViewPath = (id) => viewPath('testtask', 'testtaskID', id);
+    const testreportViewPath = (id) => viewPath('testreport', 'reportID', id);
+    const executionViewPath = (id) => viewPath('execution', 'executionID', id);
+    const kindViewPath = (kind, id) => {
+      if (id == null || id === '') return '';
+      if (kind === 'task') return taskViewPath(id);
+      if (kind === 'bug') return bugViewPath(id);
+      if (kind === 'story' || kind === 'requirement') return storyViewPath(id);
+      if (kind === 'testtask') return testtaskViewPath(id);
+      if (kind === 'report') return testreportViewPath(id);
+      if (kind === 'execution') return executionViewPath(id);
+      return '';
+    };
+    const itemViewPath = (item) => {
+      const id = item && item.id;
+      const url = String((item && item.url) || '');
+      let type = String((item && item.type) || '');
+      if (!type) {
+        if (/task-view-|taskID=/.test(url)) type = 'task';
+        else if (/bug-view-|bugID=/.test(url)) type = 'bug';
+        else if (/story-view-|projectstory-view-|storyID=/.test(url)) type = 'story';
+        else if (/testtask-view-|testtaskID=/.test(url)) type = 'testtask';
+        else if (/testreport-view-|reportID=/.test(url)) type = 'report';
+        else if (/execution-view-|executionID=/.test(url)) type = 'execution';
+      }
+      if (id != null && id !== '') {
+        const path = kindViewPath(type, id);
+        if (path) return path;
+      }
+      return url;
+    };
 
     // Batch task creation: one pasted line per task. Iteration matching is
     // deliberately local and deterministic (project/iteration name keywords),
@@ -3416,12 +3452,14 @@ window.__ModuleLoader__.load({
       // fallback for older saved notifications that predate the URL field.
       const assignmentUrl = (event) => {
         const saved = String((event && event.url) || '').trim();
+        const id = Number(event && event.itemId) || 0;
+        if (id && event) {
+          const path = kindViewPath(event.kind, id);
+          if (path) return baseUrl + path;
+        }
         if (/^https?:\/\//i.test(saved)) return saved;
         if (saved) return baseUrl + (saved.startsWith('/') ? saved : '/' + saved);
-        const id = Number(event && event.itemId) || 0;
-        if (!id) return '';
-        if (event.kind === 'task') return baseUrl + `/task-view-${id}.html`;
-        return baseUrl + (event.kind === 'story' ? `/story-view-${id}.html` : `/bug-view-${id}.html`);
+        return '';
       };
 
       const openAssignment = (event) => {
@@ -5652,7 +5690,7 @@ window.__ModuleLoader__.load({
               assignedDate: '',
               parent: 0,
               done: false,
-              url: `/task-view-${created.id}.html`,
+              url: taskViewPath(created.id),
             };
             createdTaskRowsRef.current.set(String(created.id), newRow);
             myTasksSeqRef.current += 1;
@@ -5853,7 +5891,7 @@ window.__ModuleLoader__.load({
                   assignedDate: '',
                   parent: 0,
                   done: false,
-                  url: `/task-view-${item.id}.html`,
+                  url: item.id != null ? taskViewPath(item.id) : '',
                 };
                 createdRows.push(newRow);
                 createdTaskRowsRef.current.set(String(item.id), newRow);
@@ -7190,7 +7228,7 @@ window.__ModuleLoader__.load({
             h(
               'a',
               {
-                href: baseUrl + item.url,
+                href: baseUrl + itemViewPath(item),
                 target: '_blank',
                 rel: 'noreferrer noopener',
                 title: '在新标签页打开禅道',
@@ -8460,7 +8498,7 @@ window.__ModuleLoader__.load({
                 assignedDate: '',
                 parent: 0,
                 done: false,
-                url: item.id != null ? `/task-view-${item.id}.html` : '',
+                url: item.id != null ? taskViewPath(item.id) : '',
               };
               createdRows.push(newRow);
               if (item.id != null) createdTaskRowsRef.current.set(String(item.id), newRow);
@@ -9372,7 +9410,7 @@ window.__ModuleLoader__.load({
                 'a',
                 {
                   className: 'zt-day-detail-open',
-                  href: baseUrl + (task.url || '/task-view-' + task.id + '.html'),
+                  href: baseUrl + (task.id != null ? taskViewPath(task.id) : (task.url || '')),
                   target: '_blank',
                   rel: 'noreferrer noopener',
                   title: '在禅道中打开',
@@ -11690,7 +11728,7 @@ window.__ModuleLoader__.load({
                       'a',
                       {
                         className: 'zt-mytask-row-link',
-                        href: baseUrl + task.url,
+                        href: baseUrl + itemViewPath(task),
                         target: '_blank',
                         rel: 'noreferrer noopener',
                         draggable: false,
@@ -11761,7 +11799,7 @@ window.__ModuleLoader__.load({
                       {
                         key: section.key + '-' + item.id,
                         className: 'zt-dash-row',
-                        href: baseUrl + item.url,
+                        href: baseUrl + itemViewPath(item),
                         target: '_blank',
                         rel: 'noreferrer noopener',
                         title: '在禅道打开',
@@ -12659,7 +12697,7 @@ window.__ModuleLoader__.load({
                           h(
                             'td',
                             { className: 'zt-team-col-title' },
-                            h('a', { href: baseUrl + item.url, target: '_blank', rel: 'noreferrer noopener' }, item.title || '（无标题）'),
+                            h('a', { href: baseUrl + itemViewPath(item), target: '_blank', rel: 'noreferrer noopener' }, item.title || '（无标题）'),
                           ),
                           h(
                             'td',
@@ -13090,7 +13128,7 @@ window.__ModuleLoader__.load({
                           h(
                             'td',
                             { className: 'zt-team-col-title' },
-                            h('a', { href: baseUrl + item.url, target: '_blank', rel: 'noreferrer noopener' }, item.title || '（无标题）'),
+                            h('a', { href: baseUrl + itemViewPath(item), target: '_blank', rel: 'noreferrer noopener' }, item.title || '（无标题）'),
                           ),
                           h(
                             'td',
@@ -13664,7 +13702,7 @@ window.__ModuleLoader__.load({
                             h(
                               'td',
                               { className: 'zt-team-col-title', title: item.title },
-                              h('a', { href: baseUrl + item.url, target: '_blank', rel: 'noreferrer noopener' }, item.title || '（无标题）'),
+                              h('a', { href: baseUrl + itemViewPath(item), target: '_blank', rel: 'noreferrer noopener' }, item.title || '（无标题）'),
                             ),
                             h(
                               'td',
@@ -14282,7 +14320,7 @@ window.__ModuleLoader__.load({
                             h(
                               'td',
                               { className: 'zt-team-col-title zt-req-col-name', title: item.title },
-                              h('a', { href: baseUrl + item.url, target: '_blank', rel: 'noreferrer noopener' }, item.title || '（无标题）'),
+                              h('a', { href: baseUrl + itemViewPath(item), target: '_blank', rel: 'noreferrer noopener' }, item.title || '（无标题）'),
                             ),
                             h(
                               'td',
@@ -14749,7 +14787,12 @@ window.__ModuleLoader__.load({
             'a',
             {
               className: 'zt-iter-count-link',
-              href: baseUrl + '/execution-' + page + '-' + item.id + '.html',
+              href:
+                baseUrl +
+                '/index.php?m=execution&f=' +
+                encodeURIComponent(String(page)) +
+                '&executionID=' +
+                encodeURIComponent(String(item.id)),
               target: '_blank',
               rel: 'noreferrer noopener',
               title: '在禅道中打开该迭代的' + label + '列表',
@@ -15144,7 +15187,7 @@ window.__ModuleLoader__.load({
                                 'div',
                                 { className: 'zt-iter-name-wrap' },
                                 h('a', {
-                                  href: baseUrl + '/execution-view-' + item.id + '.html',
+                                  href: baseUrl + executionViewPath(item.id),
                                   target: '_blank',
                                   rel: 'noreferrer noopener',
                                   title: '在项目视图中查看该迭代的研发需求（按住 ⌘ / Ctrl 点击在禅道中打开）',

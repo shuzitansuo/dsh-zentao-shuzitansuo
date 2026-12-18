@@ -2979,7 +2979,13 @@ async function createItem(client, body) {
       assignedTo: body.assignedTo || '',
     });
     const id = result.id || (await findLatestId(() => client.stories(Number(body.executionId) || 0), body.title));
-    return { ...result, id, kind, name: body.title, url: id ? `/projectstory-view-${id}.html` : '' };
+    return {
+      ...result,
+      id,
+      kind,
+      name: body.title,
+      url: id ? `/index.php?m=story&f=view&storyID=${encodeURIComponent(String(id))}` : '',
+    };
   }
   if (kind === 'bug') {
     const result = await client.createBug({
@@ -2995,7 +3001,13 @@ async function createItem(client, body) {
       openedBuild: body.openedBuild || 'trunk',
     });
     const id = result.id || (await findLatestId(() => client.bugs(Number(body.executionId) || 0), body.title));
-    return { ...result, id, kind, name: body.title, url: id ? `/bug-view-${id}.html` : '' };
+    return {
+      ...result,
+      id,
+      kind,
+      name: body.title,
+      url: id ? `/index.php?m=bug&f=view&bugID=${encodeURIComponent(String(id))}` : '',
+    };
   }
   if (kind === 'testcase') {
     const created = [];
