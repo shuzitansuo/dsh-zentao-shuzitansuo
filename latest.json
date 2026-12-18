@@ -1,7 +1,7 @@
 {
-  "version": "0.2.40",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.40.zip",
-  "notes": "修复日历日/周/月视图新建任务后不能立即显示、选择过去日期新建任务报 HTTP 400、周/月视图拖到更早日期报 400；月视图支持勾选完成，周/月视图支持取消完成回到进行中；新建任务标题输入框支持回车提交。",
-  "sha256": "28e71151b1c76749ef67dba3872269ad759d70c9765dff1acdffbc6e50eff4dd",
-  "size": 881708
+  "version": "0.2.41",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.41.zip",
+  "notes": "仪表盘卡片改用 12 列吸附栅格：可拖动移动、拖动右下角调整大小并自动保存，支持显示/隐藏与恢复默认，隐藏或当前角色不展示的卡片自动补位；今日任务/延期任务支持勾选完成与取消完成，已完成任务排在底部；悬浮助手可拖动并记住位置；日历周/月视图高度随窗口自适应，最小 560px。",
+  "sha256": "07bf794db0a0aa5299d45d9a1f1f492abeb4399d526fbe6521392e0b2de1c948",
+  "size": 884837
 }

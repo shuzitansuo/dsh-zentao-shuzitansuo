@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION_FALLBACK = 'v0.2.40';
+    const PLUGIN_VERSION_FALLBACK = 'v0.2.41';
     const normalizePluginVersion = (value) => {
       const text = String(value || '').trim();
       return text ? (text.startsWith('v') || text.startsWith('V') ? text : 'v' + text) : '';
@@ -483,11 +483,15 @@ window.__ModuleLoader__.load({
     const DASH_WIDGET_ORDER_KEY = 'dsh-zentao-dashboard-widget-order-v1';
     const DASH_WIDGET_HIDDEN_KEY = 'dsh-zentao-dashboard-hidden-widgets-v1';
     const DASH_WIDGET_SIZE_KEY = 'dsh-zentao-dashboard-widget-sizes-v1';
+    const DASH_WIDGET_GRID_KEY = 'dsh-zentao-dashboard-grid-v1';
     const DASH_RANK_PLACED_KEY = 'dsh-zentao-dashboard-rank-below-bubble-v1';
+    const DASH_GRID_COLS = 12;
+    const DASH_GRID_ROW_HEIGHT = 40;
+    const DASH_GRID_GAP = 14;
     const DASH_WIDGET_MIN_COLS = 2;
-    const DASH_WIDGET_MAX_COLS = 6;
-    const DASH_WIDGET_MIN_HEIGHT = 120;
-    const DASH_WIDGET_MAX_HEIGHT = 900;
+    const DASH_WIDGET_MAX_COLS = DASH_GRID_COLS;
+    const DASH_WIDGET_MIN_ROWS = 3;
+    const DASH_WIDGET_MAX_ROWS = 18;
     const DASH_CARD_DEFAULTS = ['story', 'bug', 'task'];
     const DASH_LIST_DEFAULTS = ['story', 'bug', 'task'];
     const DASH_PANEL_DEFAULTS = ['quickAdd', 'calendar'];
@@ -509,14 +513,22 @@ window.__ModuleLoader__.load({
       'burnTasks',
     ];
     const DASH_WIDGET_DEFAULT_HIDDEN = ['workload'];
-    const DASH_WIDGET_DEFAULT_SIZES = {
-      doneRank: { cols: 2, height: 402 },
-      myTasksToday: { cols: 2, height: 398 },
-      myTasksOverdue: { cols: 2, height: 394 },
-      briefIterations: { cols: 2, height: 237 },
-      briefMembers: { cols: 2, height: 238 },
-      listBug: { cols: 2, height: 258 },
-      burnTasks: { cols: 2, height: 233 },
+    const DASH_WIDGET_DEFAULT_ROWS = {
+      doneRank: 8,
+      myTasksToday: 8,
+      myTasksOverdue: 8,
+      briefIterations: 5,
+      briefMembers: 5,
+      workload: 5,
+      burnBugs: 5,
+      burnStories: 5,
+      burnTasks: 5,
+      summaryStory: 4,
+      summaryBug: 4,
+      summaryTask: 4,
+      listStory: 5,
+      listBug: 5,
+      listTask: 5,
     };
     const DASH_WIDGET_LABELS = {
       myTasksToday: '今日任务',
@@ -536,43 +548,161 @@ window.__ModuleLoader__.load({
       listTask: '本周待完成的任务',
     };
     const DASH_WIDGET_SPANS = {
-      myTasksToday: 2,
-      myTasksOverdue: 2,
-      briefIterations: 2,
-      briefMembers: 2,
-      workload: 6,
-      burnBugs: 2,
-      burnStories: 2,
-      burnTasks: 2,
-      doneRank: 2,
-      summaryStory: 2,
-      summaryBug: 2,
-      summaryTask: 2,
-      listStory: 2,
-      listBug: 2,
-      listTask: 2,
+      myTasksToday: 4,
+      myTasksOverdue: 4,
+      briefIterations: 4,
+      briefMembers: 4,
+      workload: 12,
+      burnBugs: 4,
+      burnStories: 4,
+      burnTasks: 4,
+      doneRank: 4,
+      summaryStory: 4,
+      summaryBug: 4,
+      summaryTask: 4,
+      listStory: 4,
+      listBug: 4,
+      listTask: 4,
     };
     const clampDashCols = (value, fallback) => {
       const number = Number(value);
       const base = Number.isFinite(number) && number > 0 ? Math.round(number) : fallback;
       return Math.min(DASH_WIDGET_MAX_COLS, Math.max(DASH_WIDGET_MIN_COLS, base));
     };
-    const clampDashHeight = (value, fallback) => {
+    const clampDashRows = (value, fallback) => {
       const number = Number(value);
-      const base = Number.isFinite(number) && number > 0 ? number : fallback;
-      return Math.min(DASH_WIDGET_MAX_HEIGHT, Math.max(DASH_WIDGET_MIN_HEIGHT, Math.round(base)));
+      const base = Number.isFinite(number) && number > 0 ? Math.round(number) : fallback;
+      return Math.min(DASH_WIDGET_MAX_ROWS, Math.max(DASH_WIDGET_MIN_ROWS, base));
     };
     const normalizeDashOrder = (raw, defaults) => {
       const values = Array.isArray(raw) ? raw.filter((value) => defaults.includes(value)) : [];
       const unique = [...new Set(values)];
       return unique.concat(defaults.filter((value) => !unique.includes(value)));
     };
-    const defaultDashWidgetSizes = () => {
-      const sizes = {};
-      for (const [key, value] of Object.entries(DASH_WIDGET_DEFAULT_SIZES)) {
-        sizes[key] = { cols: value.cols, height: value.height };
+    const dashGridOverlap = (a, b) =>
+      Boolean(a && b && a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y);
+    const findFreeDashPosition = (layout, w, h, occupiedKeys) => {
+      const keys = (occupiedKeys || Object.keys(layout)).filter((key) => layout[key]);
+      for (let y = 0; y < 1000; y += 1) {
+        for (let x = 0; x <= DASH_GRID_COLS - w; x += 1) {
+          const rect = { x, y, w, h };
+          if (!keys.some((key) => dashGridOverlap(rect, layout[key]))) return rect;
+        }
       }
-      return sizes;
+      return { x: 0, y: 0, w, h };
+    };
+    const normalizeDashGrid = (raw) => {
+      const result = {};
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result;
+      for (const key of DASH_WIDGET_DEFAULTS) {
+        const value = raw[key];
+        if (!value || typeof value !== 'object') continue;
+        const w = clampDashCols(value.w, DASH_WIDGET_SPANS[key] || 4);
+        const h = clampDashRows(value.h, DASH_WIDGET_DEFAULT_ROWS[key] || 5);
+        const x = Math.max(0, Math.min(DASH_GRID_COLS - w, Math.round(Number(value.x) || 0)));
+        const y = Math.max(0, Math.round(Number(value.y) || 0));
+        result[key] = { x, y, w, h };
+      }
+      return result;
+    };
+    const ensureDashGrid = (layout, order, hidden) => {
+      const next = Object.assign({}, layout);
+      const hiddenSet = new Set(hidden);
+      for (const key of order) {
+        if (hiddenSet.has(key) || next[key]) continue;
+        const w = clampDashCols(DASH_WIDGET_SPANS[key] || 4, 4);
+        const h = clampDashRows(DASH_WIDGET_DEFAULT_ROWS[key] || 5, 5);
+        const occupied = order.filter((item) => item !== key && !hiddenSet.has(item) && next[item]);
+        next[key] = findFreeDashPosition(next, w, h, occupied);
+      }
+      return next;
+    };
+    const defaultDashWidgetGrid = () => {
+      const hidden = DASH_WIDGET_DEFAULT_HIDDEN.slice();
+      const layout = {};
+      for (const key of DASH_WIDGET_DEFAULTS) {
+        if (hidden.includes(key)) continue;
+        const w = clampDashCols(DASH_WIDGET_SPANS[key] || 4, 4);
+        const h = clampDashRows(DASH_WIDGET_DEFAULT_ROWS[key] || 5, 5);
+        layout[key] = findFreeDashPosition(layout, w, h, Object.keys(layout));
+      }
+      return ensureDashGrid(layout, DASH_WIDGET_DEFAULTS.slice(), hidden);
+    };
+    const migrateLegacyDashGrid = (order, hidden) => {
+      const raw = JSON.parse(localStorage.getItem(DASH_WIDGET_SIZE_KEY) || 'null');
+      const legacy = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+      const layout = {};
+      const hiddenSet = new Set(hidden);
+      for (const key of order) {
+        if (hiddenSet.has(key)) continue;
+        const value = legacy[key] || {};
+        const legacyCols = Number(value.cols) > 0 ? Math.round(Number(value.cols) * 2) : null;
+        const w = clampDashCols(legacyCols || DASH_WIDGET_SPANS[key] || 4, DASH_WIDGET_SPANS[key] || 4);
+        const legacyHeight = Number(value.height);
+        const h = legacyHeight > 0
+          ? clampDashRows(Math.round((legacyHeight + DASH_GRID_GAP) / (DASH_GRID_ROW_HEIGHT + DASH_GRID_GAP)), DASH_WIDGET_DEFAULT_ROWS[key] || 5)
+          : clampDashRows(DASH_WIDGET_DEFAULT_ROWS[key] || 5, 5);
+        layout[key] = findFreeDashPosition(layout, w, h, Object.keys(layout));
+      }
+      return ensureDashGrid(layout, order, hidden);
+    };
+    const compactDashGrid = (layout, visibleKeys, order) => {
+      const result = {};
+      for (const key of Object.keys(layout || {})) {
+        result[key] = Object.assign({}, layout[key]);
+      }
+      const allowed = new Set(order || Object.keys(result));
+      const keys = (visibleKeys || [])
+        .filter((key) => result[key] && allowed.has(key))
+        .sort((a, b) => result[a].y - result[b].y || result[a].x - result[b].x);
+      const placed = [];
+      for (const key of keys) {
+        const item = Object.assign({}, result[key]);
+        item.w = clampDashCols(item.w, DASH_WIDGET_SPANS[key] || 4);
+        item.h = clampDashRows(item.h, DASH_WIDGET_DEFAULT_ROWS[key] || 5);
+        item.x = Math.max(0, Math.min(DASH_GRID_COLS - item.w, Math.round(Number(item.x) || 0)));
+        item.y = 0;
+        let guard = 0;
+        while (placed.some((placedItem) => dashGridOverlap(item, placedItem)) && guard < 1000) {
+          item.y += 1;
+          guard += 1;
+        }
+        result[key] = item;
+        placed.push(item);
+      }
+      return result;
+    };
+    const resolveDashGrid = (layout, fixedKey, visibleKeys) => {
+      const result = {};
+      for (const key of Object.keys(layout || {})) {
+        result[key] = Object.assign({}, layout[key]);
+      }
+      if (!result[fixedKey]) return result;
+      const fixed = result[fixedKey];
+      fixed.w = clampDashCols(fixed.w, DASH_WIDGET_SPANS[fixedKey] || 4);
+      fixed.h = clampDashRows(fixed.h, DASH_WIDGET_DEFAULT_ROWS[fixedKey] || 5);
+      fixed.x = Math.max(0, Math.min(DASH_GRID_COLS - fixed.w, Math.round(Number(fixed.x) || 0)));
+      fixed.y = Math.max(0, Math.round(Number(fixed.y) || 0));
+      result[fixedKey] = fixed;
+      const keys = (visibleKeys || Object.keys(result))
+        .filter((key) => key !== fixedKey && result[key])
+        .sort((a, b) => result[a].y - result[b].y || result[a].x - result[b].x);
+      const placed = [fixed];
+      for (const key of keys) {
+        const item = Object.assign({}, result[key]);
+        item.w = clampDashCols(item.w, DASH_WIDGET_SPANS[key] || 4);
+        item.h = clampDashRows(item.h, DASH_WIDGET_DEFAULT_ROWS[key] || 5);
+        item.x = Math.max(0, Math.min(DASH_GRID_COLS - item.w, Math.round(Number(item.x) || 0)));
+        item.y = 0;
+        let guard = 0;
+        while (placed.some((placedItem) => dashGridOverlap(item, placedItem)) && guard < 1000) {
+          item.y += 1;
+          guard += 1;
+        }
+        result[key] = item;
+        placed.push(item);
+      }
+      return result;
     };
     const DAY_START_MIN = 8 * 60;
     const DAY_END_MIN = 24 * 60;
@@ -2048,24 +2178,26 @@ window.__ModuleLoader__.load({
       });
       const [dashSettingsOpen, setDashSettingsOpen] = useState(false);
       const [dashCardMenuKey, setDashCardMenuKey] = useState(null);
-      const [dashWidgetSizes, setDashWidgetSizes] = useState(() => {
+      const [dashGridLayout, setDashGridLayout] = useState(() => {
         try {
-          const raw = JSON.parse(localStorage.getItem(DASH_WIDGET_SIZE_KEY) || 'null');
-          const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-          const sizes = {};
-          for (const key of DASH_WIDGET_DEFAULTS) {
-            const value = source[key] || DASH_WIDGET_DEFAULT_SIZES[key];
-            if (!value || typeof value !== 'object') continue;
-            const cols = clampDashCols(value.cols, DASH_WIDGET_SPANS[key] || 6);
-            const height = Number(value.height) > 0 ? clampDashHeight(value.height, 0) : 0;
-            sizes[key] = height ? { cols, height } : { cols };
+          const raw = JSON.parse(localStorage.getItem(DASH_WIDGET_GRID_KEY) || 'null');
+          const source = raw && raw.items && typeof raw.items === 'object' ? raw.items : raw;
+          const normalized = normalizeDashGrid(source);
+          if (Object.keys(normalized).length) {
+            return ensureDashGrid(normalized, dashWidgetOrder, dashWidgetHidden);
           }
-          return sizes;
+          return migrateLegacyDashGrid(dashWidgetOrder, dashWidgetHidden);
         } catch (error) {
-          return defaultDashWidgetSizes();
+          return defaultDashWidgetGrid();
         }
       });
       const [dashResizing, setDashResizing] = useState(null);
+      const [dashMoving, setDashMoving] = useState(null);
+      const [dashGridDraft, setDashGridDraft] = useState(null);
+      const dashGridRef = useRef(dashGridLayout);
+      useEffect(() => {
+        dashGridRef.current = dashGridLayout;
+      }, [dashGridLayout]);
       const [dashPanelOrder, setDashPanelOrder] = useState(() => {
         try {
           return normalizeDashOrder(JSON.parse(localStorage.getItem(DASH_PANEL_ORDER_KEY) || 'null'), DASH_PANEL_DEFAULTS);
@@ -2280,6 +2412,14 @@ window.__ModuleLoader__.load({
       }, [dashWidgetHidden]);
 
       useEffect(() => {
+        try {
+          localStorage.setItem(DASH_WIDGET_GRID_KEY, JSON.stringify({ items: dashGridLayout }));
+        } catch (error) {
+          /* ignore */
+        }
+      }, [dashGridLayout]);
+
+      useEffect(() => {
         if (!dashSettingsOpen) return undefined;
         const closeOnOutside = (event) => {
           if (event.target && event.target.closest && event.target.closest('.zt-dash-settings-wrap')) return;
@@ -2353,12 +2493,24 @@ window.__ModuleLoader__.load({
         setDashDrop(null);
       };
       const toggleDashWidget = (key, visible) => {
-        setDashWidgetHidden((prev) => {
-          const next = new Set(prev);
-          if (visible) next.delete(key);
-          else next.add(key);
-          return DASH_WIDGET_DEFAULTS.filter((item) => next.has(item));
-        });
+        const nextHidden = visible
+          ? dashWidgetHidden.filter((item) => item !== key)
+          : DASH_WIDGET_DEFAULTS.filter((item) => item === key || dashWidgetHidden.includes(item));
+        setDashWidgetHidden(nextHidden);
+        if (visible) {
+          const next = Object.assign({}, dashGridLayout);
+          if (!next[key]) {
+            const width = clampDashCols(DASH_WIDGET_SPANS[key] || 4, 4);
+            const height = clampDashRows(DASH_WIDGET_DEFAULT_ROWS[key] || 5, 5);
+            const occupied = dashWidgetOrder.filter((item) => item !== key && !nextHidden.includes(item) && next[item]);
+            next[key] = findFreeDashPosition(next, width, height, occupied);
+          }
+          const visibleKeys = dashWidgetOrder.filter((item) => !nextHidden.includes(item) && next[item]);
+          setDashGridLayout(resolveDashGrid(next, key, visibleKeys));
+        } else {
+          const visibleKeys = dashWidgetOrder.filter((item) => !nextHidden.includes(item) && dashGridLayout[item]);
+          setDashGridLayout(compactDashGrid(next, visibleKeys, dashWidgetOrder));
+        }
       };
       const hideDashWidget = (key) => {
         toggleDashWidget(key, false);
@@ -2367,10 +2519,12 @@ window.__ModuleLoader__.load({
       const resetDashLayout = () => {
         const order = DASH_WIDGET_DEFAULTS.slice();
         const hidden = DASH_WIDGET_DEFAULTS.filter((key) => DASH_WIDGET_DEFAULT_HIDDEN.includes(key));
-        const sizes = defaultDashWidgetSizes();
+        const grid = defaultDashWidgetGrid();
         setDashWidgetOrder(order);
         setDashWidgetHidden(hidden);
-        setDashWidgetSizes(sizes);
+        setDashGridLayout(grid);
+        setDashGridDraft(null);
+        setDashMoving(null);
         setDashDrag(null);
         setDashDrop(null);
         setDashResizing(null);
@@ -2379,7 +2533,7 @@ window.__ModuleLoader__.load({
         try {
           localStorage.setItem(DASH_WIDGET_ORDER_KEY, JSON.stringify(order));
           localStorage.setItem(DASH_WIDGET_HIDDEN_KEY, JSON.stringify(hidden));
-          localStorage.setItem(DASH_WIDGET_SIZE_KEY, JSON.stringify(sizes));
+          localStorage.setItem(DASH_WIDGET_GRID_KEY, JSON.stringify({ items: grid }));
         } catch (error) {
           /* ignore */
         }
@@ -2426,34 +2580,115 @@ window.__ModuleLoader__.load({
               )
             : null,
         );
+      const beginDashWidgetMove = (key) => (event) => {
+        if (event.button !== 0 && event.pointerType === 'mouse') return;
+        const target = event.target;
+        if (target && target.closest && target.closest('button,a,input,select,textarea,[contenteditable="true"],[role="button"]')) return;
+        event.preventDefault();
+        const flow = event.currentTarget.closest('.zt-dash-flow');
+        if (!flow) return;
+        const widgets = event.currentTarget;
+        const widgetRect = widgets.getBoundingClientRect();
+        const order = dashWidgetOrder.slice();
+        const hidden = dashWidgetHidden.slice();
+        const renderedSet = new Set();
+        flow.querySelectorAll('.zt-dash-widget[data-widget-key]').forEach((element) => {
+          renderedSet.add(element.getAttribute('data-widget-key'));
+        });
+        const visibleKeys = order.filter((item) => !hidden.includes(item) && renderedSet.has(item));
+        const missingRendered = order.some((item) => !hidden.includes(item) && !renderedSet.has(item));
+        let base = ensureDashGrid(dashGridLayout, order, hidden);
+        if (missingRendered) base = compactDashGrid(base, visibleKeys, order);
+        if (!base[key]) return;
+        const flowStyle = getComputedStyle(flow);
+        const gap = parseFloat(flowStyle.columnGap || flowStyle.gap) || DASH_GRID_GAP;
+        const flowWidth = flow.clientWidth || flow.getBoundingClientRect().width;
+        const columnCount = Math.max(1, flowStyle.gridTemplateColumns.split(/\s+/).filter(Boolean).length || DASH_GRID_COLS);
+        const columnStep = (flowWidth - gap * (columnCount - 1)) / columnCount + gap;
+        const rowStep = DASH_GRID_ROW_HEIGHT + gap;
+        const offsetX = event.clientX - widgetRect.left;
+        const offsetY = event.clientY - widgetRect.top;
+        const pointerId = event.pointerId;
+        let latest = base;
+        const onMove = (moveEvent) => {
+          const flowRect = flow.getBoundingClientRect();
+          const maxX = Math.max(0, columnCount - base[key].w);
+          const rawX = (moveEvent.clientX - offsetX - flowRect.left) / columnStep;
+          const rawY = (moveEvent.clientY - offsetY - flowRect.top) / rowStep;
+          const x = Math.max(0, Math.min(maxX, Math.round(rawX)));
+          const y = Math.max(0, Math.round(rawY));
+          if (latest[key] && latest[key].x === x && latest[key].y === y) return;
+          const next = Object.assign({}, base, { [key]: Object.assign({}, base[key], { x, y }) });
+          latest = resolveDashGrid(next, key, visibleKeys);
+          setDashGridDraft(latest);
+        };
+        const finish = () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', finish);
+          window.removeEventListener('pointercancel', finish);
+          try {
+            widgets.releasePointerCapture(pointerId);
+          } catch (error) {
+            /* ignore */
+          }
+          setDashGridLayout(latest);
+          setDashGridDraft(null);
+          setDashMoving(null);
+          try {
+            localStorage.setItem(DASH_WIDGET_GRID_KEY, JSON.stringify({ items: latest }));
+          } catch (error) {
+            /* ignore */
+          }
+        };
+        setDashMoving(key);
+        setDashGridDraft(base);
+        try {
+          widgets.setPointerCapture(pointerId);
+        } catch (error) {
+          /* ignore */
+        }
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', finish);
+        window.addEventListener('pointercancel', finish);
+      };
       const beginDashResize = (key) => (event) => {
         if (event.pointerType === 'mouse' && event.button !== 0) return;
         event.preventDefault();
         event.stopPropagation();
         const handle = event.currentTarget;
-        const widget = handle.closest('.zt-dash-widget');
         const flow = handle.closest('.zt-dash-flow');
-        if (!widget || !flow) return;
-        const rect = widget.getBoundingClientRect();
+        if (!flow) return;
         const flowStyle = getComputedStyle(flow);
-        const gap = parseFloat(flowStyle.columnGap || flowStyle.gap) || 14;
-        const gridWidth = flow.clientWidth || rect.width;
-        const columnCount = Math.max(1, flowStyle.gridTemplateColumns.split(/\s+/).filter(Boolean).length || 6);
-        const step = (gridWidth - gap * (columnCount - 1)) / columnCount + gap;
-        const saved = dashWidgetSizes[key] || {};
-        const startCols = clampDashCols(saved.cols, DASH_WIDGET_SPANS[key] || 6);
-        const startHeight = clampDashHeight(saved.height, rect.height || DASH_WIDGET_MIN_HEIGHT);
+        const gap = parseFloat(flowStyle.columnGap || flowStyle.gap) || DASH_GRID_GAP;
+        const flowWidth = flow.clientWidth || flow.getBoundingClientRect().width;
+        const columnCount = Math.max(1, flowStyle.gridTemplateColumns.split(/\s+/).filter(Boolean).length || DASH_GRID_COLS);
+        const columnStep = (flowWidth - gap * (columnCount - 1)) / columnCount + gap;
+        const rowStep = DASH_GRID_ROW_HEIGHT + gap;
+        const order = dashWidgetOrder.slice();
+        const hidden = dashWidgetHidden.slice();
+        const renderedSet = new Set();
+        flow.querySelectorAll('.zt-dash-widget[data-widget-key]').forEach((element) => {
+          renderedSet.add(element.getAttribute('data-widget-key'));
+        });
+        const visibleKeys = order.filter((item) => !hidden.includes(item) && renderedSet.has(item));
+        const missingRendered = order.some((item) => !hidden.includes(item) && !renderedSet.has(item));
+        let base = ensureDashGrid(dashGridLayout, order, hidden);
+        if (missingRendered) base = compactDashGrid(base, visibleKeys, order);
+        if (!base[key]) return;
+        const start = Object.assign({}, base[key]);
         const startX = event.clientX;
         const startY = event.clientY;
         const pointerId = event.pointerId;
-        let latest = { cols: startCols, height: Math.round(startHeight) };
+        let latest = base;
         const onMove = (moveEvent) => {
-          if (step > 0) {
-            const cols = clampDashCols(startCols + Math.round((moveEvent.clientX - startX) / step), startCols);
-            const height = clampDashHeight(startHeight + (moveEvent.clientY - startY), startHeight);
-            latest = { cols, height };
-            setDashWidgetSizes((prev) => Object.assign({}, prev, { [key]: latest }));
-          }
+          if (!(columnStep > 0) || !(rowStep > 0)) return;
+          const width = clampDashCols(start.w + Math.round((moveEvent.clientX - startX) / columnStep), start.w);
+          const height = clampDashRows(start.h + Math.round((moveEvent.clientY - startY) / rowStep), start.h);
+          if (latest[key] && latest[key].w === width && latest[key].h === height) return;
+          const x = Math.min(start.x, DASH_GRID_COLS - width);
+          const next = Object.assign({}, base, { [key]: Object.assign({}, base[key], { x, y: start.y, w: width, h: height }) });
+          latest = resolveDashGrid(next, key, visibleKeys);
+          setDashGridDraft(latest);
         };
         const finish = () => {
           window.removeEventListener('pointermove', onMove);
@@ -2464,16 +2699,17 @@ window.__ModuleLoader__.load({
           } catch (error) {
             /* ignore */
           }
-          const next = Object.assign({}, dashWidgetSizes, { [key]: latest });
+          setDashGridLayout(latest);
+          setDashGridDraft(null);
+          setDashResizing(null);
           try {
-            localStorage.setItem(DASH_WIDGET_SIZE_KEY, JSON.stringify(next));
+            localStorage.setItem(DASH_WIDGET_GRID_KEY, JSON.stringify({ items: latest }));
           } catch (error) {
             /* ignore */
           }
-          setDashWidgetSizes(next);
-          setDashResizing(null);
         };
         setDashResizing(key);
+        setDashGridDraft(base);
         try {
           handle.setPointerCapture(pointerId);
         } catch (error) {
@@ -2819,17 +3055,16 @@ window.__ModuleLoader__.load({
       const [viewportTick, setViewportTick] = useState(0);
       const floatFabDragRef = useRef(null);
       useEffect(() => {
-        // 缩放窗口时把小助手放回默认的右下角，避免它停在旧坐标上/飞出可视区
+        // 缩放窗口时只把位置限制在可视区里，不再重置到默认右下角
         const onResize = () => {
           setViewportTick((value) => value + 1);
           setFloatFabPos((prev) => {
             if (!prev) return prev;
-            try {
-              localStorage.removeItem('dsh-zentao-float-fab-v1');
-            } catch (error) {
-              /* ignore */
-            }
-            return null;
+            const next = {
+              right: clamp(prev.right, 8, Math.max(8, window.innerWidth - 94)),
+              bottom: clamp(prev.bottom, 8, Math.max(8, window.innerHeight - 94)),
+            };
+            return next.right === prev.right && next.bottom === prev.bottom ? prev : next;
           });
         };
         window.addEventListener('resize', onResize);
@@ -2844,6 +3079,45 @@ window.__ModuleLoader__.load({
         } catch (error) {
           /* ignore */
         }
+      };
+      const saveFloatFabPos = (pos) => {
+        try {
+          localStorage.setItem('dsh-zentao-float-fab-v1', JSON.stringify(pos));
+        } catch (error) {
+          /* ignore */
+        }
+      };
+      const startFloatPanelDrag = (event) => {
+        if (!floatChat || event.button !== 0) return;
+        if (event.target && event.target.closest && event.target.closest('button,input,textarea,select,a')) return;
+        const pane = event.currentTarget.closest('.zt-float-pane');
+        if (!pane) return;
+        const rect = pane.getBoundingClientRect();
+        const startX = event.clientX;
+        const startY = event.clientY;
+        const startRight = window.innerWidth - rect.right;
+        const startBottom = window.innerHeight - rect.bottom;
+        const maxRight = Math.max(12, window.innerWidth - rect.width - 12);
+        const maxBottom = Math.max(12, window.innerHeight - rect.height - 12);
+        let moved = false;
+        const move = (ev) => {
+          if (Math.abs(ev.clientX - startX) > 3 || Math.abs(ev.clientY - startY) > 3) moved = true;
+          if (!moved) return;
+          setFloatFabPos({
+            right: clamp(startRight - (ev.clientX - startX), 12, maxRight),
+            bottom: clamp(startBottom - (ev.clientY - startY), 12, maxBottom),
+          });
+        };
+        const up = () => {
+          window.removeEventListener('mousemove', move);
+          window.removeEventListener('mouseup', up);
+          document.body.style.userSelect = '';
+          if (moved) setFloatFabPos((prev) => (prev ? (saveFloatFabPos(prev), prev) : prev));
+        };
+        event.preventDefault();
+        document.body.style.userSelect = 'none';
+        window.addEventListener('mousemove', move);
+        window.addEventListener('mouseup', up);
       };
       const assignNotifiedRef = useRef(null);
       const [iterationOptions, setIterationOptions] = useState(null);
@@ -9394,7 +9668,10 @@ window.__ModuleLoader__.load({
 
         return h(
           'section',
-          { className: 'zt-cal', 'aria-label': '任务日历' },
+          {
+            className: 'zt-cal' + (isWeek ? ' zt-cal-week-view' : isDay ? '' : ' zt-cal-month-view'),
+            'aria-label': '任务日历',
+          },
           h(
             'div',
             { className: 'zt-cal-head' },
@@ -11342,16 +11619,33 @@ window.__ModuleLoader__.load({
           { key: 'bug', label: '本周待完成的 BUG' },
           { key: 'task', label: '本周待完成的任务' },
         ];
-        const myOpenTasks = (myTasks.tasks || []).filter((task) => {
-          if ((Number(task.parent) || 0) > 0) return false;
-          return task.status === 'wait' || task.status === 'doing';
-        });
-        const myTodayTasks = myOpenTasks
-          .filter((task) => task.deadline === todayKey)
-          .sort((a, b) => (a.status === 'doing' ? 0 : 1) - (b.status === 'doing' ? 0 : 1));
-        const myOverdueTasks = myOpenTasks
-          .filter((task) => /^\d{4}-\d{2}-\d{2}$/.test(String(task.deadline || '')) && task.deadline < todayKey)
-          .sort((a, b) => String(a.deadline || '').localeCompare(String(b.deadline || '')));
+        const isTaskDone = (task) => Boolean(task && (task.done || task.status === 'done'));
+        const myTodayTasks = (myTasks.tasks || [])
+          .filter((task) => {
+            if ((Number(task.parent) || 0) > 0) return false;
+            if (task.deadline !== todayKey) return false;
+            return task.status === 'wait' || task.status === 'doing' || task.status === 'done' || isTaskDone(task);
+          })
+          .sort((a, b) => {
+            const doneA = isTaskDone(a) ? 1 : 0;
+            const doneB = isTaskDone(b) ? 1 : 0;
+            if (doneA !== doneB) return doneA - doneB;
+            if (!doneA && a.status !== b.status) return a.status === 'doing' ? -1 : 1;
+            return 0;
+          });
+        const myOverdueTasks = (myTasks.tasks || [])
+          .filter((task) => {
+            if ((Number(task.parent) || 0) > 0) return false;
+            if (task.done || task.status === 'done' || task.status === 'closed') return false;
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(String(task.deadline || '')) || task.deadline >= todayKey) return false;
+            return task.status === 'wait' || task.status === 'doing';
+          })
+          .sort((a, b) => {
+            const doneA = isTaskDone(a) ? 1 : 0;
+            const doneB = isTaskDone(b) ? 1 : 0;
+            if (doneA !== doneB) return doneA - doneB;
+            return String(a.deadline || '').localeCompare(String(b.deadline || ''));
+          });
         const daysOverdue = (deadline) => {
           const parts = String(deadline || '').split('-').map(Number);
           const now = new Date();
@@ -11371,31 +11665,51 @@ window.__ModuleLoader__.load({
             ? h(
                 'div',
                 { className: 'zt-mytask-list' },
-                items.map((task) =>
-                  h(
-                    'a',
+                items.map((task) => {
+                  const done = isTaskDone(task);
+                  const statusKey = done ? 'done' : task.status === 'doing' ? 'doing' : 'wait';
+                  const statusText = done ? '已完成' : task.status === 'doing' ? '进行中' : '未开始';
+                  return h(
+                    'div',
                     {
                       key: mode + '-' + task.id,
                       className: 'zt-mytask-row',
-                      href: baseUrl + task.url,
-                      target: '_blank',
-                      rel: 'noreferrer noopener',
                       draggable: false,
-                      title: (task.title || '') + (task.deadline ? '（截止 ' + task.deadline + '）' : '') + ' · 在禅道打开',
                     },
+                    h('input', {
+                      type: 'checkbox',
+                      className: 'zt-mytask-check',
+                      checked: done,
+                      disabled: completingTasks.includes(task.id),
+                      title: done ? '点击改回「进行中」' : '标记完成',
+                      'aria-label': (done ? '改回进行中：' : '标记完成：') + (task.title || ''),
+                      onClick: (event) => event.stopPropagation(),
+                      onChange: () => (done ? reopenTask(task) : completeTask(task)),
+                    }),
                     h(
-                      'span',
-                      { className: 'zt-mytask-status zt-mytask-status-' + (task.status === 'doing' ? 'doing' : 'wait') },
-                      task.status === 'doing' ? '进行中' : '未开始',
+                      'a',
+                      {
+                        className: 'zt-mytask-row-link',
+                        href: baseUrl + task.url,
+                        target: '_blank',
+                        rel: 'noreferrer noopener',
+                        draggable: false,
+                        title: (task.title || '') + (task.deadline ? '（截止 ' + task.deadline + '）' : '') + ' · 在禅道打开',
+                      },
+                      h(
+                        'span',
+                        { className: 'zt-mytask-status zt-mytask-status-' + statusKey },
+                        statusText,
+                      ),
+                      h('span', { className: 'zt-mytask-row-title' }, task.title || '（无标题）'),
+                      h(
+                        'span',
+                        { className: 'zt-mytask-row-meta' },
+                        mode === 'overdue' ? '延期 ' + daysOverdue(task.deadline) + ' 天' : task.executionName || '',
+                      ),
                     ),
-                    h('span', { className: 'zt-mytask-row-title' }, task.title || '（无标题）'),
-                    h(
-                      'span',
-                      { className: 'zt-mytask-row-meta' },
-                      mode === 'overdue' ? '延期 ' + daysOverdue(task.deadline) + ' 天' : task.executionName || '',
-                    ),
-                  ),
-                ),
+                  );
+                }),
               )
             : h('div', { className: 'zt-mytask-empty' }, emptyText);
         const renderMyTaskCard = (mode, title, items, emptyText) =>
@@ -11512,37 +11826,45 @@ window.__ModuleLoader__.load({
           .filter((key) => !hiddenWidgets.has(key))
           .map((key) => ({ key, node: widgetNodes.get(key) }))
           .filter((item) => item.node);
+        const expectedVisibleKeys = dashWidgetOrder.filter((key) => !hiddenWidgets.has(key));
+        const renderedWidgetKeys = visibleWidgets.map((item) => item.key);
+        const missingWidgets = expectedVisibleKeys.some((key) => !renderedWidgetKeys.includes(key));
+        const storedGrid = ensureDashGrid(dashGridLayout, dashWidgetOrder, dashWidgetHidden);
+        const effectiveGrid =
+          dashGridDraft || (missingWidgets ? compactDashGrid(storedGrid, renderedWidgetKeys, dashWidgetOrder) : storedGrid);
         const widgetFlow = h(
           'div',
           { className: 'zt-dash-flow' },
           visibleWidgets.map((item) => {
-            const savedSize = dashWidgetSizes[item.key] || {};
-            const widthCols = clampDashCols(savedSize.cols, DASH_WIDGET_SPANS[item.key] || 6);
-            const height = Number(savedSize.height) > 0 ? clampDashHeight(savedSize.height, 0) : 0;
+            const savedLayout = effectiveGrid[item.key] || {
+              x: 0,
+              y: 0,
+              w: clampDashCols(DASH_WIDGET_SPANS[item.key] || 4, 4),
+              h: clampDashRows(DASH_WIDGET_DEFAULT_ROWS[item.key] || 5, 5),
+            };
             return h(
               'div',
               {
                 key: item.key,
-                draggable: true,
-                title: '拖动调整卡片位置',
-                onDragStart: beginDashDrag('widgets', item.key),
-                onDragOver: dragOverDash('widgets', item.key),
-                onDrop: dropDash('widgets', item.key),
-                onDragEnd: endDashDrag,
+                'data-widget-key': item.key,
+                title: '拖动卡片调整位置，拖动右下角调整大小',
+                onPointerDown: beginDashWidgetMove(item.key),
+                onDragStart: (event) => event.preventDefault(),
                 onScroll: handleDashWidgetScroll,
-                style: { gridColumn: 'span ' + widthCols, height: height ? height + 'px' : undefined },
+                style: {
+                  gridColumn: savedLayout.x + 1 + ' / span ' + savedLayout.w,
+                  gridRow: savedLayout.y + 1 + ' / span ' + savedLayout.h,
+                },
                 className:
                   'zt-dash-widget' +
-                  (height ? ' zt-dash-widget-sized' : '') +
                   (dashResizing === item.key ? ' zt-dash-resizing' : '') +
-                  (dashDrag && dashDrag.group === 'widgets' && dashDrag.key === item.key ? ' zt-dash-dragging' : '') +
-                  dashDropClass('widgets', item.key),
+                  (dashMoving === item.key ? ' zt-dash-moving' : ''),
               },
               item.node,
               h('button', {
                 type: 'button',
                 className: 'zt-dash-resize-handle',
-                title: '拖动调整卡片大小（最小 2 栏 / 120px，最大 6 栏 / 900px）',
+                title: '拖动调整卡片大小（最小 2 栏 × 3 行，最大 12 栏 × 18 行）',
                 'aria-label': '拖动调整卡片大小',
                 draggable: false,
                 onPointerDown: beginDashResize(item.key),
@@ -11682,6 +12004,7 @@ window.__ModuleLoader__.load({
               key,
               className:
                 'zt-dash-panel' +
+                (key === 'calendar' && calendarMode !== 'day' ? ' zt-dash-panel-calendar' : '') +
                 (dashDrag && dashDrag.group === 'panels' && dashDrag.key === key ? ' zt-dash-dragging' : '') +
                 dashDropClass('panels', key),
               onDragOver: dragOverDash('panels', key),
@@ -16815,7 +17138,7 @@ window.__ModuleLoader__.load({
           },
           h('div', { className: 'zt-main-dragstrip', 'aria-hidden': true }),
           view === 'dashboard' ? h('div', { className: 'zt-dashboard' }, renderDashboard()) : null,
-          view === 'calendar' ? h('div', { className: 'zt-dashboard' }, h('div', { className: 'zt-dash-inner' }, renderCalendarView())) : null,
+          view === 'calendar' ? h('div', { className: 'zt-dashboard zt-dashboard-calendar' }, h('div', { className: 'zt-dash-inner zt-dash-inner-calendar' }, renderCalendarView())) : null,
           view === 'team' ? h('div', { className: 'zt-team-wrap' }, renderTeamTasks()) : null,
           view === 'stories' ? h('div', { className: 'zt-team-wrap' }, renderRequirements()) : null,
           view === 'bugs' ? h('div', { className: 'zt-team-wrap' }, renderBugs()) : null,
@@ -17113,7 +17436,7 @@ window.__ModuleLoader__.load({
               },
               h(
                 'div',
-                { className: 'zt-pane-head' },
+                { className: 'zt-pane-head', onMouseDown: floatChat ? startFloatPanelDrag : undefined },
                 h(
                   'span',
                   { className: 'zt-pane-title' },
@@ -18207,6 +18530,8 @@ body[data-ds-dark-theme] .zt-root{--zt-iter-c0:#ff453a;--zt-iter-c1:#ff9f0a;--zt
 .zt-pane{display:flex;flex:0 0 auto;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--td-bg-color-container)}
 .zt-root.zt-float-chat .zt-pane.zt-right.zt-float-pane{position:fixed;right:20px;bottom:88px;width:min(392px,calc(100vw - 48px));height:min(620px,calc(100vh - 150px));max-height:calc(100vh - 150px);z-index:70;border:1px solid var(--td-component-stroke);border-radius:16px;box-shadow:0 18px 46px rgba(0,0,0,.20);overflow:hidden;background:var(--td-bg-color-container)}
 .zt-root.zt-float-chat .zt-pane.zt-right.zt-float-pane .zt-pane-head{border-top-left-radius:16px;border-top-right-radius:16px}
+.zt-root.zt-float-chat .zt-pane.zt-right.zt-float-pane .zt-pane-head{-webkit-app-region:no-drag;cursor:move;user-select:none}
+.zt-root.zt-float-chat .zt-pane.zt-right.zt-float-pane .zt-pane-head button{cursor:pointer}
 .zt-root.zt-float-chat .zt-pane.zt-right.zt-float-pane .zt-resize{display:none}
 .zt-root.zt-float-chat .zt-pane.zt-right.zt-float-pane-hidden{display:none}
 .zt-root.zt-float-chat-open .zt-pane.zt-right.zt-float-pane{top:auto;bottom:22px;height:min(640px,calc(100vh - 44px))}
@@ -18562,6 +18887,10 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-main-dashboard{overflow:hidden}
 .zt-dashboard{flex:1;min-height:0;overflow:auto;padding:0 20px 28px;background:var(--td-bg-color-container)}
 .zt-dash-inner{width:100%;max-width:none;margin:0;display:flex;flex-direction:column;gap:16px;padding-top:20px}
+.zt-dash-inner-calendar{height:100%;box-sizing:border-box}
+.zt-dash-inner-calendar .zt-dash-panel{flex:0 0 auto}
+.zt-dash-inner-calendar .zt-dash-panel-calendar{flex:1 1 auto;min-height:560px;display:flex;flex-direction:column}
+.zt-dash-inner-calendar .zt-dash-panel-calendar .zt-cal{flex:1 1 auto;height:auto;min-height:0}
 @media (min-width:1800px){.zt-dash-inner{max-width:1560px;margin:0 auto}}
 .zt-dash-dragbar{height:12px;margin:-20px -20px -4px;-webkit-app-region:drag;flex:0 0 auto}
 .zt-dash-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;-webkit-app-region:drag;padding:2px 0 4px;margin:0 -20px;padding-left:20px;padding-right:20px;cursor:grab;user-select:none;position:sticky;top:0;z-index:3;background:var(--td-bg-color-container);border-bottom:1px solid var(--td-component-stroke)}
@@ -18584,11 +18913,12 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-dash-range{margin-left:4px;font-size:12px;font-weight:400;color:var(--td-text-color-placeholder);font-variant-numeric:tabular-nums}
 .zt-dash-error{margin-top:2px;padding:10px 14px;border:1px solid var(--td-error-color-3, #ffd3d0);border-radius:var(--td-radius-default,6px);background:var(--td-error-color-1, #fff0ef);color:var(--td-error-color);font-size:12px}
 .zt-dash-loading{padding:28px 0;color:var(--td-text-color-secondary);font-size:13px}
-.zt-dash-flow{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:14px;align-items:start}
-.zt-dash-widget{position:relative;min-width:0;cursor:grab;user-select:none;border-radius:16px}
+.zt-dash-flow{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));grid-auto-rows:40px;gap:14px;align-items:stretch}
+.zt-dash-widget{position:relative;min-width:0;min-height:0;cursor:grab;user-select:none;border-radius:16px}
 .zt-dash-widget:active{cursor:grabbing}
-.zt-dash-widget-sized > *:not(.zt-dash-card-menu-wrap):not(.zt-dash-resize-handle){height:100%;box-sizing:border-box;overflow:auto;scrollbar-width:thin}
-.zt-dash-widget.zt-dash-resizing{outline:2px solid var(--td-brand-color);outline-offset:2px}
+.zt-dash-widget > *:not(.zt-dash-card-menu-wrap):not(.zt-dash-resize-handle){height:100%;min-height:0;box-sizing:border-box;overflow:auto;scrollbar-width:thin}
+.zt-dash-widget.zt-dash-resizing,.zt-dash-widget.zt-dash-moving{outline:2px solid var(--td-brand-color);outline-offset:2px;z-index:2}
+.zt-dash-widget.zt-dash-moving{cursor:grabbing}
 .zt-main-dashboard .zt-dash-widget,
 .zt-main-dashboard .zt-dash-widget *{scrollbar-width:none}
 .zt-main-dashboard .zt-dash-widget::-webkit-scrollbar,
@@ -18633,9 +18963,13 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-mytask-list{display:flex;flex-direction:column;gap:6px;max-height:200px;overflow:auto;scrollbar-width:thin}
 .zt-mytask-row{display:flex;align-items:center;gap:8px;min-width:0;padding:8px 10px;border:1px solid var(--td-component-stroke);border-radius:9px;background:var(--td-bg-color-container);color:var(--td-text-color-primary);text-decoration:none;transition:border-color .15s,box-shadow .15s}
 .zt-mytask-row:hover{border-color:var(--td-border-level-2-color);box-shadow:0 2px 8px rgba(0,0,0,.08)}
+.zt-mytask-check{flex:0 0 auto;width:14px;height:14px;margin:0;accent-color:var(--td-brand-color);cursor:pointer}
+.zt-mytask-check:disabled{opacity:.5;cursor:wait}
+.zt-mytask-row-link{flex:1;min-width:0;display:flex;align-items:center;gap:8px;color:inherit;text-decoration:none}
 .zt-mytask-status{flex:0 0 auto;padding:1px 7px;border-radius:999px;font-size:11px;line-height:18px;font-weight:600}
 .zt-mytask-status-doing{color:var(--td-text-color-brand);background:var(--td-brand-color-light)}
 .zt-mytask-status-wait{color:var(--td-text-color-secondary);background:var(--td-bg-color-secondarycontainer)}
+.zt-mytask-status-done{color:var(--td-success-color);background:var(--td-success-color-light)}
 .zt-mytask-row-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:500}
 .zt-mytask-row-meta{flex:0 0 auto;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--td-text-color-secondary)}
 .zt-mytask-card-overdue .zt-mytask-row-meta{color:var(--td-error-color);font-weight:600}
@@ -18829,14 +19163,10 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-rank-metric-value{font-size:15px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--td-brand-color)}
 .zt-rank-metric-closed .zt-rank-metric-value{color:var(--td-success-color)}
 .zt-rank-empty{padding:14px 4px;font-size:12px;color:var(--td-text-color-placeholder)}
-.zt-dash-widget-sized > .zt-mytask-card{overflow:auto;scrollbar-width:thin}
-.zt-dash-widget-sized > .zt-mytask-card .zt-mytask-list{max-height:none;min-height:0;flex:1 1 auto}
-.zt-dash-widget-sized > .zt-dash-list{height:100%}
+.zt-dash-widget > .zt-mytask-card{overflow:auto;scrollbar-width:thin}
+.zt-dash-widget > .zt-mytask-card .zt-mytask-list{max-height:none;min-height:0;flex:1 1 auto}
+.zt-dash-widget > .zt-dash-list{height:100%}
 @media (max-width: 560px){.zt-rank-list{grid-template-columns:1fr}}
-@container (max-width: 720px){
-.zt-dash-flow{grid-template-columns:1fr}
-.zt-dash-widget{grid-column:1/-1!important}
-}
 @container (max-width: 440px){
 .zt-dash-cards{grid-template-columns:1fr}
 }
@@ -18888,7 +19218,10 @@ body[data-ds-dark-theme] .zt-quick-add-input{border-color:rgba(255,255,255,.18)}
 .zt-cal-error{padding:8px 14px;background:rgba(0,0,0,.18);color:#fff;font-size:12px}
 .zt-cal-filter-note{padding:8px 16px;font-size:12px;color:var(--td-text-color-secondary);background:var(--td-bg-color-container-hover);border-bottom:1px solid var(--td-component-stroke)}
 .zt-cal-grid-week .zt-cal-col-last{border-right:0}
-.zt-cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border-top:0}
+.zt-cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border-top:0;flex:1 1 auto;min-height:0}
+.zt-cal.zt-cal-week-view,.zt-cal.zt-cal-month-view{box-sizing:border-box}
+.zt-cal.zt-cal-week-view .zt-cal-grid{grid-template-rows:auto minmax(0,1fr)}
+.zt-cal.zt-cal-month-view .zt-cal-grid{grid-template-rows:auto repeat(6,minmax(0,1fr))}
 .zt-cal-week{padding:8px 10px;font-size:12px;font-weight:500;color:var(--td-text-color-placeholder);text-align:center;border-bottom:1px solid var(--td-component-stroke);border-right:1px solid var(--td-component-stroke)}
 .zt-cal-grid:not(.zt-cal-grid-week) .zt-cal-week:nth-child(7){border-right:0}
 .zt-cal-week-weekend{color:var(--td-text-color-placeholder);background:#fafafa}
@@ -18912,7 +19245,7 @@ body[data-ds-dark-theme] .zt-root .zt-cal-lunar-festival{color:#ff8a80}
 body[data-ds-dark-theme] .zt-root .zt-cal-lunar-term{color:#6fdc9e}
 body[data-ds-dark-theme] .zt-root .zt-cal-selected{box-shadow:inset 0 0 0 2px var(--td-brand-color)}
 body[data-ds-dark-theme] .zt-root .zt-cal-today .zt-cal-day-num{background:var(--td-brand-color);color:#fff}
-.zt-cal-cell{height:104px;min-height:0;padding:6px 8px;border-bottom:1px solid var(--td-component-stroke);border-right:1px solid var(--td-component-stroke);display:flex;flex-direction:column;gap:4px;min-width:0;background:var(--td-bg-color-container);transition:background-color .15s;overflow:hidden;box-sizing:border-box}
+.zt-cal-cell{height:auto;min-height:0;padding:6px 8px;border-bottom:1px solid var(--td-component-stroke);border-right:1px solid var(--td-component-stroke);display:flex;flex-direction:column;gap:4px;min-width:0;background:var(--td-bg-color-container);transition:background-color .15s;overflow:hidden;box-sizing:border-box}
 .zt-cal-grid:not(.zt-cal-grid-week) .zt-cal-cell:nth-child(7n){border-right:0}
 .zt-cal-cell:hover{background:var(--td-brand-color-light,#f2f3ff)}
 .zt-cal-weekend{background:#fafafa}
@@ -18928,7 +19261,6 @@ body[data-ds-dark-theme] .zt-root .zt-cal-today .zt-cal-day-num{background:var(-
 .zt-cal-holiday{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 3px;border-radius:4px;color:#fff;font-size:10px;line-height:16px;font-weight:500;box-sizing:border-box}
 .zt-cal-holiday-rest{background:var(--td-brand-color)}
 .zt-cal-holiday-work{background:#e34d59}
-.zt-cal-grid-week .zt-cal-cell{height:624px;min-height:624px}
 .zt-cal-day-num{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;border-radius:50%;font-size:12px;color:var(--td-text-color-secondary);font-variant-numeric:tabular-nums}
 .zt-cal-today .zt-cal-day-num{background:var(--td-brand-color);color:#fff;font-weight:600}
 .zt-cal-selected{box-shadow:inset 0 0 0 2px var(--td-brand-color-focus, rgba(0,82,217,.35))}
