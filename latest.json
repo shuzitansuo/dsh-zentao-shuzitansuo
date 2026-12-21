@@ -1,7 +1,7 @@
 {
-  "version": "0.2.42",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.42.zip",
-  "notes": "修复 BUG、需求、任务、测试单、测试报告等列表标题链接打开禅道首页的问题，统一改为禅道 22.x 详情页地址；仪表盘、我的待办和通知等入口同步修正。",
-  "sha256": "cc793b6269355aba4380412691a346968424a23b527cb708dc183411fd376ea7",
-  "size": 885643
+  "version": "0.2.43",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.43.zip",
+  "notes": "修复仪表盘窗口变窄时「今日完成任务排行榜」右侧指标被挤出卡片的问题：排行榜最小宽度固定为 4 栏，窄窗口下仪表盘改为横向滚动；拖动调小卡片时也不能低于 4 栏，旧布局中保存的过窄宽度会自动纠正。",
+  "sha256": "65cb5cc4625dc1c50ba0f8285d3a6a91409cdde74768a628c053e3ff0adf9ee3",
+  "size": 885734
 }

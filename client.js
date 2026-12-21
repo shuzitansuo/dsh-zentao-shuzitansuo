@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION_FALLBACK = 'v0.2.42';
+    const PLUGIN_VERSION_FALLBACK = 'v0.2.43';
     const normalizePluginVersion = (value) => {
       const text = String(value || '').trim();
       return text ? (text.startsWith('v') || text.startsWith('V') ? text : 'v' + text) : '';
@@ -525,6 +525,8 @@ window.__ModuleLoader__.load({
     const DASH_GRID_ROW_HEIGHT = 40;
     const DASH_GRID_GAP = 14;
     const DASH_WIDGET_MIN_COLS = 2;
+    // 今日排行榜内容较宽，窗口变窄时保持至少 4 栏，避免指标被挤到可见区域外。
+    const DASH_WIDGET_MIN_COLS_BY_KEY = { doneRank: 4 };
     const DASH_WIDGET_MAX_COLS = DASH_GRID_COLS;
     const DASH_WIDGET_MIN_ROWS = 3;
     const DASH_WIDGET_MAX_ROWS = 18;
@@ -600,10 +602,12 @@ window.__ModuleLoader__.load({
       listBug: 4,
       listTask: 4,
     };
-    const clampDashCols = (value, fallback) => {
+    const dashMinCols = (key) =>
+      Math.max(DASH_WIDGET_MIN_COLS, (key && DASH_WIDGET_MIN_COLS_BY_KEY[key]) || 0);
+    const clampDashCols = (value, fallback, key = '') => {
       const number = Number(value);
       const base = Number.isFinite(number) && number > 0 ? Math.round(number) : fallback;
-      return Math.min(DASH_WIDGET_MAX_COLS, Math.max(DASH_WIDGET_MIN_COLS, base));
+      return Math.min(DASH_WIDGET_MAX_COLS, Math.max(dashMinCols(key), base));
     };
     const clampDashRows = (value, fallback) => {
       const number = Number(value);
@@ -633,7 +637,7 @@ window.__ModuleLoader__.load({
       for (const key of DASH_WIDGET_DEFAULTS) {
         const value = raw[key];
         if (!value || typeof value !== 'object') continue;
-        const w = clampDashCols(value.w, DASH_WIDGET_SPANS[key] || 4);
+        const w = clampDashCols(value.w, DASH_WIDGET_SPANS[key] || 4, key);
         const h = clampDashRows(value.h, DASH_WIDGET_DEFAULT_ROWS[key] || 5);
         const x = Math.max(0, Math.min(DASH_GRID_COLS - w, Math.round(Number(value.x) || 0)));
         const y = Math.max(0, Math.round(Number(value.y) || 0));
@@ -646,7 +650,7 @@ window.__ModuleLoader__.load({
       const hiddenSet = new Set(hidden);
       for (const key of order) {
         if (hiddenSet.has(key) || next[key]) continue;
-        const w = clampDashCols(DASH_WIDGET_SPANS[key] || 4, 4);
+        const w = clampDashCols(DASH_WIDGET_SPANS[key] || 4, 4, key);
         const h = clampDashRows(DASH_WIDGET_DEFAULT_ROWS[key] || 5, 5);
         const occupied = order.filter((item) => item !== key && !hiddenSet.has(item) && next[item]);
         next[key] = findFreeDashPosition(next, w, h, occupied);
@@ -658,7 +662,7 @@ window.__ModuleLoader__.load({
       const layout = {};
       for (const key of DASH_WIDGET_DEFAULTS) {
         if (hidden.includes(key)) continue;
-        const w = clampDashCols(DASH_WIDGET_SPANS[key] || 4, 4);
+        const w = clampDashCols(DASH_WIDGET_SPANS[key] || 4, 4, key);
         const h = clampDashRows(DASH_WIDGET_DEFAULT_ROWS[key] || 5, 5);
         layout[key] = findFreeDashPosition(layout, w, h, Object.keys(layout));
       }
@@ -673,7 +677,7 @@ window.__ModuleLoader__.load({
         if (hiddenSet.has(key)) continue;
         const value = legacy[key] || {};
         const legacyCols = Number(value.cols) > 0 ? Math.round(Number(value.cols) * 2) : null;
-        const w = clampDashCols(legacyCols || DASH_WIDGET_SPANS[key] || 4, DASH_WIDGET_SPANS[key] || 4);
+        const w = clampDashCols(legacyCols || DASH_WIDGET_SPANS[key] || 4, DASH_WIDGET_SPANS[key] || 4, key);
         const legacyHeight = Number(value.height);
         const h = legacyHeight > 0
           ? clampDashRows(Math.round((legacyHeight + DASH_GRID_GAP) / (DASH_GRID_ROW_HEIGHT + DASH_GRID_GAP)), DASH_WIDGET_DEFAULT_ROWS[key] || 5)
@@ -694,7 +698,7 @@ window.__ModuleLoader__.load({
       const placed = [];
       for (const key of keys) {
         const item = Object.assign({}, result[key]);
-        item.w = clampDashCols(item.w, DASH_WIDGET_SPANS[key] || 4);
+        item.w = clampDashCols(item.w, DASH_WIDGET_SPANS[key] || 4, key);
         item.h = clampDashRows(item.h, DASH_WIDGET_DEFAULT_ROWS[key] || 5);
         item.x = Math.max(0, Math.min(DASH_GRID_COLS - item.w, Math.round(Number(item.x) || 0)));
         item.y = 0;
@@ -715,7 +719,7 @@ window.__ModuleLoader__.load({
       }
       if (!result[fixedKey]) return result;
       const fixed = result[fixedKey];
-      fixed.w = clampDashCols(fixed.w, DASH_WIDGET_SPANS[fixedKey] || 4);
+      fixed.w = clampDashCols(fixed.w, DASH_WIDGET_SPANS[fixedKey] || 4, fixedKey);
       fixed.h = clampDashRows(fixed.h, DASH_WIDGET_DEFAULT_ROWS[fixedKey] || 5);
       fixed.x = Math.max(0, Math.min(DASH_GRID_COLS - fixed.w, Math.round(Number(fixed.x) || 0)));
       fixed.y = Math.max(0, Math.round(Number(fixed.y) || 0));
@@ -726,7 +730,7 @@ window.__ModuleLoader__.load({
       const placed = [fixed];
       for (const key of keys) {
         const item = Object.assign({}, result[key]);
-        item.w = clampDashCols(item.w, DASH_WIDGET_SPANS[key] || 4);
+        item.w = clampDashCols(item.w, DASH_WIDGET_SPANS[key] || 4, key);
         item.h = clampDashRows(item.h, DASH_WIDGET_DEFAULT_ROWS[key] || 5);
         item.x = Math.max(0, Math.min(DASH_GRID_COLS - item.w, Math.round(Number(item.x) || 0)));
         item.y = 0;
@@ -2536,7 +2540,7 @@ window.__ModuleLoader__.load({
         if (visible) {
           const next = Object.assign({}, dashGridLayout);
           if (!next[key]) {
-            const width = clampDashCols(DASH_WIDGET_SPANS[key] || 4, 4);
+            const width = clampDashCols(DASH_WIDGET_SPANS[key] || 4, 4, key);
             const height = clampDashRows(DASH_WIDGET_DEFAULT_ROWS[key] || 5, 5);
             const occupied = dashWidgetOrder.filter((item) => item !== key && !nextHidden.includes(item) && next[item]);
             next[key] = findFreeDashPosition(next, width, height, occupied);
@@ -2638,9 +2642,12 @@ window.__ModuleLoader__.load({
         if (!base[key]) return;
         const flowStyle = getComputedStyle(flow);
         const gap = parseFloat(flowStyle.columnGap || flowStyle.gap) || DASH_GRID_GAP;
-        const flowWidth = flow.clientWidth || flow.getBoundingClientRect().width;
-        const columnCount = Math.max(1, flowStyle.gridTemplateColumns.split(/\s+/).filter(Boolean).length || DASH_GRID_COLS);
-        const columnStep = (flowWidth - gap * (columnCount - 1)) / columnCount + gap;
+        const columnTracks = flowStyle.gridTemplateColumns
+          .split(/\s+/)
+          .map((token) => parseFloat(token))
+          .filter((value) => value > 0);
+        const columnCount = Math.max(1, columnTracks.length || DASH_GRID_COLS);
+        const columnStep = (columnTracks[0] || DASH_GRID_ROW_HEIGHT) + gap;
         const rowStep = DASH_GRID_ROW_HEIGHT + gap;
         const offsetX = event.clientX - widgetRect.left;
         const offsetY = event.clientY - widgetRect.top;
@@ -2696,9 +2703,12 @@ window.__ModuleLoader__.load({
         if (!flow) return;
         const flowStyle = getComputedStyle(flow);
         const gap = parseFloat(flowStyle.columnGap || flowStyle.gap) || DASH_GRID_GAP;
-        const flowWidth = flow.clientWidth || flow.getBoundingClientRect().width;
-        const columnCount = Math.max(1, flowStyle.gridTemplateColumns.split(/\s+/).filter(Boolean).length || DASH_GRID_COLS);
-        const columnStep = (flowWidth - gap * (columnCount - 1)) / columnCount + gap;
+        const columnTracks = flowStyle.gridTemplateColumns
+          .split(/\s+/)
+          .map((token) => parseFloat(token))
+          .filter((value) => value > 0);
+        const columnCount = Math.max(1, columnTracks.length || DASH_GRID_COLS);
+        const columnStep = (columnTracks[0] || DASH_GRID_ROW_HEIGHT) + gap;
         const rowStep = DASH_GRID_ROW_HEIGHT + gap;
         const order = dashWidgetOrder.slice();
         const hidden = dashWidgetHidden.slice();
@@ -2718,7 +2728,7 @@ window.__ModuleLoader__.load({
         let latest = base;
         const onMove = (moveEvent) => {
           if (!(columnStep > 0) || !(rowStep > 0)) return;
-          const width = clampDashCols(start.w + Math.round((moveEvent.clientX - startX) / columnStep), start.w);
+          const width = clampDashCols(start.w + Math.round((moveEvent.clientX - startX) / columnStep), start.w, key);
           const height = clampDashRows(start.h + Math.round((moveEvent.clientY - startY) / rowStep), start.h);
           if (latest[key] && latest[key].w === width && latest[key].h === height) return;
           const x = Math.min(start.x, DASH_GRID_COLS - width);
@@ -11877,7 +11887,7 @@ window.__ModuleLoader__.load({
             const savedLayout = effectiveGrid[item.key] || {
               x: 0,
               y: 0,
-              w: clampDashCols(DASH_WIDGET_SPANS[item.key] || 4, 4),
+              w: clampDashCols(DASH_WIDGET_SPANS[item.key] || 4, 4, item.key),
               h: clampDashRows(DASH_WIDGET_DEFAULT_ROWS[item.key] || 5, 5),
             };
             return h(
@@ -11902,7 +11912,10 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button',
                 className: 'zt-dash-resize-handle',
-                title: '拖动调整卡片大小（最小 2 栏 × 3 行，最大 12 栏 × 18 行）',
+                title:
+                  '拖动调整卡片大小（最小 ' +
+                  dashMinCols(item.key) +
+                  ' 栏 × 3 行，最大 12 栏 × 18 行）',
                 'aria-label': '拖动调整卡片大小',
                 draggable: false,
                 onPointerDown: beginDashResize(item.key),
@@ -18956,7 +18969,7 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-dash-range{margin-left:4px;font-size:12px;font-weight:400;color:var(--td-text-color-placeholder);font-variant-numeric:tabular-nums}
 .zt-dash-error{margin-top:2px;padding:10px 14px;border:1px solid var(--td-error-color-3, #ffd3d0);border-radius:var(--td-radius-default,6px);background:var(--td-error-color-1, #fff0ef);color:var(--td-error-color);font-size:12px}
 .zt-dash-loading{padding:28px 0;color:var(--td-text-color-secondary);font-size:13px}
-.zt-dash-flow{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));grid-auto-rows:40px;gap:14px;align-items:stretch}
+.zt-dash-flow{display:grid;grid-template-columns:repeat(12,minmax(84px,1fr));grid-auto-rows:40px;gap:14px;align-items:stretch}
 .zt-dash-widget{position:relative;min-width:0;min-height:0;cursor:grab;user-select:none;border-radius:16px}
 .zt-dash-widget:active{cursor:grabbing}
 .zt-dash-widget > *:not(.zt-dash-card-menu-wrap):not(.zt-dash-resize-handle){height:100%;min-height:0;box-sizing:border-box;overflow:auto;scrollbar-width:thin}
