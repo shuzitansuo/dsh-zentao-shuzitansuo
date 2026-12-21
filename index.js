@@ -212,6 +212,9 @@ export function filterTeamTasks(data, query = {}) {
     if (sortKey === 'creator') return item.creator || '';
     if (sortKey === 'resolver') return item.resolver || '';
     if (sortKey === 'status') return item.statusText || item.status || '';
+    if (sortKey === 'priority') {
+      return item.priority === '' || item.priority === null || item.priority === undefined ? '' : Number(item.priority);
+    }
     if (sortKey === 'deadline') return item.deadline || '';
     if (sortKey === 'resolvedDate') return item.resolvedDate || '';
     if (sortKey === 'overdue') return overdueOf(item) ? 1 : 0;

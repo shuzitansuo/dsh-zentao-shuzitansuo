@@ -1,7 +1,7 @@
 {
-  "version": "0.2.44",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.44.zip",
-  "notes": "快速添加待办支持自动识别团队成员姓名并指派、手动切换指派人和迭代；指派给其他成员时标题自动去掉成员姓名且不进入我的日历；修复仪表盘单日趋势图居中显示。",
-  "sha256": "797e39b4afc4f4d33d4b8bacedf662fc771e244e9d35d9f2088b5495c38df664",
-  "size": 887739
+  "version": "0.2.45",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.45.zip",
+  "notes": "左侧菜单可长按拖拽排序；任务视图新增优先级列并调整创建人列位置；日历快速添加支持自动识别/手动修改指派人、迭代、日期；筛选成员任务卡片时隐藏「显示无待办卡片」开关；更新后首次打开弹出本次版本更新内容。",
+  "sha256": "620b2368fa31702e14dd414699084a5ad7715c5b7fb3aace7551cf3ef6a5e40a",
+  "size": 892626
 }
