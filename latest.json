@@ -1,7 +1,7 @@
 {
-  "version": "0.2.43",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.43.zip",
-  "notes": "修复仪表盘窗口变窄时「今日完成任务排行榜」右侧指标被挤出卡片的问题：排行榜最小宽度固定为 4 栏，窄窗口下仪表盘改为横向滚动；拖动调小卡片时也不能低于 4 栏，旧布局中保存的过窄宽度会自动纠正。",
-  "sha256": "65cb5cc4625dc1c50ba0f8285d3a6a91409cdde74768a628c053e3ff0adf9ee3",
-  "size": 885734
+  "version": "0.2.44",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.44.zip",
+  "notes": "快速添加待办支持自动识别团队成员姓名并指派、手动切换指派人和迭代；指派给其他成员时标题自动去掉成员姓名且不进入我的日历；修复仪表盘单日趋势图居中显示。",
+  "sha256": "797e39b4afc4f4d33d4b8bacedf662fc771e244e9d35d9f2088b5495c38df664",
+  "size": 887739
 }

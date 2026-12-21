@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION_FALLBACK = 'v0.2.43';
+    const PLUGIN_VERSION_FALLBACK = 'v0.2.44';
     const normalizePluginVersion = (value) => {
       const text = String(value || '').trim();
       return text ? (text.startsWith('v') || text.startsWith('V') ? text : 'v' + text) : '';
@@ -2408,6 +2408,9 @@ window.__ModuleLoader__.load({
       // 快速添加时用于按名称匹配迭代的候选列表
       const [quickIterations, setQuickIterations] = useState([]);
       const [quickAddMessage, setQuickAddMessage] = useState(null);
+      const [quickAssigneeUsers, setQuickAssigneeUsers] = useState([]);
+      const [quickAssigneeManual, setQuickAssigneeManual] = useState('');
+      const [quickIterationManual, setQuickIterationManual] = useState('');
       const dayClickBlockedRef = useRef(0);
       const dayEstimateFixRef = useRef(new Set());
 
@@ -4035,6 +4038,23 @@ window.__ModuleLoader__.load({
           alive = false;
         };
       }, [view, quickIterations.length]);
+
+      useEffect(() => {
+        // 添加待办的指派人候选：加载完整禅道用户表，供输入姓名自动识别和点击修改。
+        if (view !== 'calendar' || quickAssigneeUsers.length) return undefined;
+        const executionId = Number((quickIterations.find((item) => item && item.id) || {}).id || 0);
+        if (!executionId) return undefined;
+        let alive = true;
+        api('/zentao/api/iteration-users?executionId=' + executionId)
+          .then((res) => {
+            if (!alive || !res || !res.ok || !Array.isArray(res.users)) return;
+            setQuickAssigneeUsers(res.users);
+          })
+          .catch(() => {});
+        return () => {
+          alive = false;
+        };
+      }, [view, quickIterations, quickAssigneeUsers.length]);
 
       useEffect(() => {
         if (chatMode !== 'custom') return undefined;
@@ -8383,6 +8403,104 @@ window.__ModuleLoader__.load({
         return best && best.score >= 0.34 ? best.item : null;
       };
 
+      const quickAssigneeChoices = (() => {
+        const map = new Map();
+        const addUser = (user) => {
+          const value = String((user && user.value) || '').trim();
+          if (!value || value === 'closed' || value === 'system') return;
+          map.set(value, { value, label: String((user && user.label) || value) });
+        };
+        (quickAssigneeUsers || []).forEach(addUser);
+        if (me.account) addUser({ value: me.account, label: me.realname || me.account });
+        if (quickAssigneeManual && !map.has(quickAssigneeManual)) addUser({ value: quickAssigneeManual, label: quickAssigneeManual });
+        return [...map.values()];
+      })();
+      const matchQuickAssignee = (text) => {
+        const source = String(text || '');
+        if (!source) return null;
+        let best = null;
+        for (const user of quickAssigneeChoices) {
+          const label = String(user.label || '').trim();
+          const account = String(user.value || '').trim();
+          if (label) {
+            const index = source.indexOf(label);
+            if (index >= 0 && (!best || index < best.index || (index === best.index && label.length > best.length))) {
+              best = { user, index, length: label.length };
+            }
+          }
+          if (account && /^[A-Za-z][A-Za-z0-9_.-]{1,}$/.test(account)) {
+            const escaped = account.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const match = source.match(new RegExp('(^|[\\s,，。；;:：])' + escaped + '(?=$|[\\s,，。；;:：])', 'i'));
+            if (match) {
+              const index = (match.index || 0) + (match[1] ? match[1].length : 0);
+              if (!best || index < best.index || (index === best.index && account.length > best.length)) {
+                best = { user, index, length: account.length };
+              }
+            }
+          }
+        }
+        return best ? best.user : null;
+      };
+      const quickDetectedAssignee = quickAssigneeManual
+        ? quickAssigneeChoices.find((user) => user.value === quickAssigneeManual) || {
+            value: quickAssigneeManual,
+            label: quickAssigneeManual,
+          }
+        : matchQuickAssignee(quickAddText) || {
+            value: me.account || '',
+            label: me.realname || me.account || '我',
+          };
+      const quickAssigneeAccount = String(quickDetectedAssignee.value || '');
+      const quickAssigneeLabel = String(quickDetectedAssignee.label || quickAssigneeAccount || '我');
+      const quickAssigneeOptions =
+        quickAssigneeChoices.some((user) => user.value === quickAssigneeAccount)
+          ? quickAssigneeChoices
+          : [{ value: quickAssigneeAccount, label: quickAssigneeLabel }].concat(quickAssigneeChoices);
+      const quickIterationChoices = (Array.isArray(quickIterations) ? quickIterations : [])
+        .filter((item) => item && item.id != null)
+        .map((item) => ({
+          ...item,
+          label: (item.projectName ? String(item.projectName) + ' / ' : '') + String(item.name || '未命名迭代'),
+        }));
+      const quickFirstLine = String(quickAddText || '')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)[0];
+      const quickFallbackIteration =
+        quickIterationChoices.find((item) => String(item.name || '').trim() === '其他_001') ||
+        quickIterationChoices[0] ||
+        null;
+      const quickGuessedIteration = quickFirstLine ? matchIterationByTitle(quickFirstLine, quickIterationChoices) : null;
+      const quickAutoIteration = quickGuessedIteration || quickFallbackIteration;
+      const quickSelectedIteration = quickIterationManual
+        ? quickIterationChoices.find((item) => String(item.id) === String(quickIterationManual)) || quickAutoIteration
+        : quickAutoIteration;
+      const removeQuickAssigneeName = (title) => {
+        const original = String(title || '').trim();
+        if (!original || !quickAssigneeAccount || !me.account) return original;
+        if (String(quickAssigneeAccount) === String(me.account)) return original;
+        let text = original;
+        const tokens = [quickAssigneeLabel, quickAssigneeAccount]
+          .map((token) => String(token || '').trim())
+          .filter(Boolean)
+          .sort((left, right) => right.length - left.length);
+        for (const token of tokens) {
+          if (/^[A-Za-z0-9_.-]+$/.test(token)) {
+            const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            text = text.replace(new RegExp('(^|[\\s,，。；;:：、])' + escaped + '(?=$|[\\s,，。；;:：、])', 'gi'), '$1');
+          } else {
+            text = text.split(token).join(' ');
+          }
+        }
+        text = text
+          .replace(/\s+/g, ' ')
+          .replace(/\s+(?=[\u3400-\u9fff])/g, '')
+          .replace(/^[,，。；;:：、\-\s]+|[,，。；;:：、\-\s]+$/g, '')
+          .replace(/^的\s*/, '')
+          .trim();
+        return text || original;
+      };
+
       const submitQuickAdd = async (event) => {
         if (event) {
           event.preventDefault();
@@ -8394,8 +8512,8 @@ window.__ModuleLoader__.load({
           .map((line) => line.trim())
           .filter(Boolean);
         if (!raws.length) return;
-        if (!me.account) {
-          setQuickAddMessage({ tone: 'error', text: '当前账号未加载，无法指派给自己' });
+        if (!quickAssigneeAccount) {
+          setQuickAddMessage({ tone: 'error', text: '当前账号未加载，无法确定指派人' });
           return;
         }
         setQuickAddBusy(true);
@@ -8417,6 +8535,9 @@ window.__ModuleLoader__.load({
           }
           setQuickIterations(iterations);
           // 每行按标题自动匹配最可能的迭代；匹配不到再落到「其他_001」
+          const manualIteration = quickIterationManual
+            ? iterations.find((item) => String(item.id) === String(quickIterationManual)) || null
+            : null;
           const fallback = iterations.find((item) => String(item.name || '').trim() === '其他_001');
           const usedIterations = [];
           // 多行时并发 3 个创建请求（22.x 单请求 1–3 秒，串行会线性变慢）
@@ -8424,7 +8545,7 @@ window.__ModuleLoader__.load({
             try {
               const lineText = raw.replace(BATCH_LINE_PREFIX, '');
               const parsed = parseNaturalTask(lineText, today);
-              const title = String(parsed.title || raw).trim();
+              const title = removeQuickAssigneeName(String(parsed.title || raw).trim());
               if (!title) throw new Error('任务标题为空');
               // 既没写日期也没写时间：落到今天，但要排在「当前时间」之后，
               // 避免自动排到已经过去的时间段里。
@@ -8439,13 +8560,13 @@ window.__ModuleLoader__.load({
                 const next = Math.ceil((minutes + 5) / step) * step;
                 return Math.min(next, 23 * 60 + 45);
               })();
-              const target = matchIterationByTitle(title, iterations) || fallback;
+              const target = manualIteration || matchIterationByTitle(title, iterations) || fallback;
               if (!target) throw new Error('未找到可用的迭代');
               const deadline = parsed.date || today;
               const payload = {
                 title,
                 description: '',
-                assignedTo: me.account,
+                assignedTo: quickAssigneeAccount,
                 priority: 3,
                 deadline,
                 estStarted: deadline,
@@ -8497,8 +8618,8 @@ window.__ModuleLoader__.load({
                 deadline,
                 estStarted: deadline,
                 estimate,
-                assignedTo: me.realname || me.account,
-                assignedToAccount: me.account,
+                assignedTo: quickAssigneeLabel,
+                assignedToAccount: quickAssigneeAccount,
                 execution: Number(target.id) || 0,
                 project: Number(target.projectId) || 0,
                 executionId: target.id,
@@ -8510,8 +8631,13 @@ window.__ModuleLoader__.load({
                 done: false,
                 url: item.id != null ? taskViewPath(item.id) : '',
               };
-              createdRows.push(newRow);
-              if (item.id != null) createdTaskRowsRef.current.set(String(item.id), newRow);
+              // 指派给其他成员的任务不属于「我的任务」，不要放进我的日历缓存，
+              // 也不要让后台 loadMyTasks 把乐观行合并回来。
+              const assignedToMe = String(quickAssigneeAccount) === String(me.account);
+              if (assignedToMe) {
+                createdRows.push(newRow);
+                if (item.id != null) createdTaskRowsRef.current.set(String(item.id), newRow);
+              }
             } catch (error) {
               failed.push(raw);
               const message = error && error.message ? error.message : String(error);
@@ -8600,6 +8726,8 @@ window.__ModuleLoader__.load({
               'aria-label': '一句话添加待办，可写日期和时间',
               onChange: (event) => {
                 setQuickAddText(event.target.value);
+                setQuickAssigneeManual('');
+                setQuickIterationManual('');
                 if (quickAddMessage) setQuickAddMessage(null);
               },
               onKeyDown: (event) => {
@@ -8622,22 +8750,46 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'zt-quick-add-meta' },
-            '默认指派给自己 · ',
-            (() => {
-              const firstLine = String(quickAddText || '')
-                .split(/\r?\n/)
-                .map((line) => line.trim())
-                .filter(Boolean)[0];
-              const guessed = firstLine ? matchIterationByTitle(firstLine, quickIterations) : null;
-              if (guessed) {
-                return h(
-                  'span',
-                  { className: 'zt-quick-add-iter is-guessed', title: '根据任务名称自动匹配，可在禅道里改' },
-                  '迭代：' + (guessed.name || '未命名迭代'),
-                );
-              }
-              return h('span', { className: 'zt-quick-add-iter' }, '迭代：「其他_001」');
-            })(),
+            '指派人：',
+            h(
+              'select',
+              {
+                className: 'zt-quick-add-assignee',
+                value: quickAssigneeAccount,
+                title: '点击修改指派人',
+                'aria-label': '选择指派人',
+                disabled: quickAddBusy || !quickAssigneeOptions.length,
+                onChange: (event) => {
+                  setQuickAssigneeManual(event.target.value);
+                  if (quickAddMessage) setQuickAddMessage(null);
+                },
+              },
+              quickAssigneeOptions.map((user) => h('option', { key: user.value, value: user.value }, user.label)),
+            ),
+            ' · ',
+            quickIterationChoices.length
+              ? [
+                  h('span', { key: 'iter-label', className: 'zt-quick-add-iter-label' }, '迭代：'),
+                  h(
+                    'select',
+                    {
+                      key: 'iter-select',
+                      className: 'zt-quick-add-iter-select' + (quickIterationManual ? '' : ' is-guessed'),
+                      value: String((quickSelectedIteration && quickSelectedIteration.id) || ''),
+                      title: quickIterationManual ? '已手动选择迭代，点击修改' : '根据任务名称自动匹配，点击修改',
+                      'aria-label': '选择迭代',
+                      disabled: quickAddBusy,
+                      onChange: (event) => {
+                        setQuickIterationManual(event.target.value);
+                        if (quickAddMessage) setQuickAddMessage(null);
+                      },
+                    },
+                    quickIterationChoices.map((item) =>
+                      h('option', { key: item.id, value: String(item.id) }, item.label),
+                    ),
+                  ),
+                ]
+              : h('span', { key: 'iter-fallback', className: 'zt-quick-add-iter' }, '迭代：「其他_001」'),
             ' · 优先级 P3 · 重复词按单次创建 · Enter 添加，Shift+Enter 换行',
           ),
           quickAddMessage
@@ -11371,7 +11523,7 @@ window.__ModuleLoader__.load({
         const innerWidth = width - padLeft - padRight;
         const innerHeight = height - padTop - padBottom;
         const stepX = values.length > 1 ? innerWidth / (values.length - 1) : 0;
-        const pointX = (index) => padLeft + stepX * index;
+        const pointX = (index) => (values.length === 1 ? width / 2 : padLeft + stepX * index);
         const pointY = (value) => padTop + innerHeight - (innerHeight * value) / peak;
         const line = values.map((value, index) => pointX(index) + ',' + pointY(value)).join(' ');
         const area =
@@ -11456,7 +11608,8 @@ window.__ModuleLoader__.load({
                 className: 'zt-burn-axis',
                 x: pointX(index),
                 y: height - 5,
-                textAnchor: order === 0 ? 'start' : order === axisIndexes.length - 1 ? 'end' : 'middle',
+                textAnchor:
+                  values.length === 1 ? 'middle' : order === 0 ? 'start' : order === axisIndexes.length - 1 ? 'end' : 'middle',
               },
               (days[index] && days[index].label) || '',
             ),
@@ -19241,6 +19394,10 @@ body[data-ds-dark-theme] .zt-quick-add-input{border-color:rgba(255,255,255,.18)}
 .zt-quick-add-meta{padding:8px 16px 14px 54px;font-size:11px;line-height:16px;color:var(--td-text-color-secondary)}
 .zt-quick-add-iter{color:var(--td-text-color-brand);font-weight:600}
 .zt-quick-add-iter.is-guessed{color:var(--td-brand-color)}
+.zt-quick-add-assignee,.zt-quick-add-iter-select{max-width:160px;margin:0 2px;padding:0;border:0;background:transparent;color:var(--td-text-color-brand);font:inherit;font-weight:600;cursor:pointer;vertical-align:baseline}
+.zt-quick-add-iter-select{max-width:240px}
+.zt-quick-add-assignee:hover,.zt-quick-add-assignee:focus-visible,.zt-quick-add-iter-select:hover,.zt-quick-add-iter-select:focus-visible{color:var(--td-brand-color);outline:none;text-decoration:underline}
+.zt-quick-add-assignee option,.zt-quick-add-iter-select option{color:var(--td-text-color-primary);font-weight:400}
 .zt-quick-add-meta:has(+ .zt-quick-add-msg){padding-bottom:6px}
 .zt-quick-add-msg{padding:0 16px 14px 54px;font-size:12px;line-height:18px;color:var(--td-success-color)}
 .zt-quick-add-msg.is-error{color:var(--td-error-color)}
