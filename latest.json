@@ -1,7 +1,7 @@
 {
-  "version": "0.2.46",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.46.zip",
-  "notes": "任务视图筛选单个成员后，新建任务默认指派给该成员；日历快速添加支持手动选择优先级；任务移动迭代下拉显示全部未开始/进行中迭代，支持跨项目移动。",
-  "sha256": "64904f5becbf58827456b6ad502f1cf2c7d7be8b6d4824dc4aaa386edb54fb4a",
-  "size": 897530
+  "version": "0.2.47",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.47.zip",
+  "notes": "项目视图刷新获取最新项目/迭代状态；任务视图移除「是否延期」列，项目任务列表移除「所属模块」列；空值占位符统一为「—」；「指派人」列默认宽度收窄，最小宽度 60px。",
+  "sha256": "572b3aa192d8a1459524ff941c5e54f662ea2d8294d60058662d72378218774b",
+  "size": 900007
 }

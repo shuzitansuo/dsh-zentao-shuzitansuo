@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION_FALLBACK = 'v0.2.46';
+    const PLUGIN_VERSION_FALLBACK = 'v0.2.47';
     const normalizePluginVersion = (value) => {
       const text = String(value || '').trim();
       return text ? (text.startsWith('v') || text.startsWith('V') ? text : 'v' + text) : '';
@@ -2634,7 +2634,7 @@ window.__ModuleLoader__.load({
         try {
           const saved = JSON.parse(localStorage.getItem('dsh-zentao-team-col-widths-v1') || '{}');
           if (!saved || typeof saved !== 'object') return {};
-          const mins = { title: 160, creator: 96, assignee: 112, status: 74, deadline: 96, resolvedDate: 96, overdue: 70, overdueDays: 80, execution: 160 };
+          const mins = { title: 160, creator: 96, assignee: 60, status: 74, deadline: 96, resolvedDate: 96, overdue: 70, overdueDays: 80, execution: 160 };
           const tableMin = 880;
           const clean = {};
           for (const [key, value] of Object.entries(saved)) {
@@ -2646,6 +2646,10 @@ window.__ModuleLoader__.load({
             if (localStorage.getItem('dsh-zentao-team-title-width-v2') !== '1') {
               delete clean.title;
               localStorage.setItem('dsh-zentao-team-title-width-v2', '1');
+            }
+            if (localStorage.getItem('dsh-zentao-team-assignee-width-v3') !== '1') {
+              delete clean.assignee;
+              localStorage.setItem('dsh-zentao-team-assignee-width-v3', '1');
             }
           } catch (error) {
             /* storage unavailable */
@@ -7849,7 +7853,6 @@ window.__ModuleLoader__.load({
       const TASK_COLUMNS = [
         { key: 'id', label: 'ID', className: 'zt-col-id', type: 'number', value: (i) => Number(i.id) || 0 },
         { key: 'title', label: '任务名称', className: 'zt-col-title', type: 'text', value: (i) => i.title || '' },
-        { key: 'module', label: '所属模块', className: 'zt-col-module', type: 'text', value: (i) => i.moduleName || '' },
         { key: 'priority', label: '优先级', className: 'zt-col-priority', type: 'number', value: (i) => (i.priority ? Number(i.priority) : null) },
         { key: 'status', label: '状态', className: 'zt-col-state', type: 'text', value: (i) => i.statusText || '' },
         { key: 'assignee', label: '指派给', className: 'zt-col-assignee', type: 'text', value: (i) => i.assignedTo || '' },
@@ -7875,12 +7878,11 @@ window.__ModuleLoader__.load({
       const TAB_LABELS = { story: '研发需求', bug: 'BUG', task: '任务', testtask: '测试单', report: '测试报告' };
       const TEAM_COLUMNS = [
         { key: 'title', label: '任务名称', width: 22, min: 180 },
-        { key: 'assignee', label: '指派人', width: 10.5, min: 112 },
+        { key: 'assignee', label: '指派人', width: 6.5, min: 60 },
         { key: 'priority', label: '优先级', width: 7, min: 62 },
         { key: 'status', label: '状态', width: 7.5, min: 74 },
         { key: 'deadline', label: '截止日期', width: 9.5, min: 96 },
         { key: 'resolvedDate', label: '解决日期', width: 8.5, min: 96 },
-        { key: 'overdue', label: '是否延期', width: 7.5, min: 70 },
         { key: 'overdueDays', label: '延期天数', width: 8, min: 80 },
         { key: 'creator', label: '创建人', width: 9.5, min: 96 },
         { key: 'execution', label: '所属迭代', width: 17, min: 160 },
@@ -14106,7 +14108,6 @@ window.__ModuleLoader__.load({
                         th('status', '状态'),
                         th('deadline', '截止日期'),
                         th('resolvedDate', '解决日期'),
-                        th('overdue', '是否延期'),
                         th('overdueDays', '延期天数'),
                         th('creator', '创建人'),
                         th('execution', '所属迭代'),
@@ -14194,11 +14195,10 @@ window.__ModuleLoader__.load({
                             { className: 'zt-team-col-resolved' },
                             item.status === 'done' && item.resolvedDate ? shortListDate(item.resolvedDate) : '—',
                           ),
-                          h('td', null, overdue ? h('span', { className: 'zt-tag zt-tag-error' }, '延期') : '-'),
                           h(
                             'td',
                             { className: 'zt-team-col-overdue-days', title: overdue ? '已延期 ' + overdueDays + ' 天（截止 ' + (item.deadline || '') + '）' : '' },
-                            overdue ? h('span', { className: 'zt-team-overdue-days' }, overdueDays + ' 天') : '-',
+                            overdue ? h('span', { className: 'zt-team-overdue-days' }, overdueDays + ' 天') : '—',
                           ),
                           h(
                             'td',

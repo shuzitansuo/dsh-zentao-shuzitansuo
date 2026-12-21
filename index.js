@@ -1436,7 +1436,7 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
     if (method === 'GET' && path === 'tree') {
       const fresh = url.searchParams.get('fresh') === '1';
       const projects = fresh
-        ? await client.projects()
+        ? await client.projects(true)
         : await cached('tree', 20000, () => client.projects());
       if (fresh) cache.set('tree', { at: Date.now(), value: projects });
       return json(res, 200, { ok: true, projects, baseUrl: client.baseUrl, config: { showClosed } });
@@ -1447,7 +1447,7 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
       if (!projectId) return json(res, 400, { ok: false, error: 'projectId required' });
       const fresh = url.searchParams.get('fresh') === '1';
       const executions = fresh
-        ? await client.executions(projectId)
+        ? await client.executions(projectId, true)
         : await cached(`exec:${projectId}`, 20000, () => client.executions(projectId));
       if (fresh) cache.set(`exec:${projectId}`, { at: Date.now(), value: executions });
       return json(res, 200, { ok: true, executions });
