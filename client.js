@@ -9,13 +9,18 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION_FALLBACK = 'v0.2.45';
+    const PLUGIN_VERSION_FALLBACK = 'v0.2.46';
     const normalizePluginVersion = (value) => {
       const text = String(value || '').trim();
       return text ? (text.startsWith('v') || text.startsWith('V') ? text : 'v' + text) : '';
     };
     const UPDATE_SEEN_VERSION_KEY = 'dsh-zentao-update-seen-version-v1';
     const PLUGIN_UPDATE_NOTES = {
+      'v0.2.46': [
+        '任务视图筛选单个成员后，点击新建任务默认指派给该成员',
+        '日历快速添加任务支持手动选择优先级',
+        '任务移动迭代下拉显示全部未开始/进行中迭代，支持跨项目移动',
+      ],
       'v0.2.45': [
         '左侧菜单可长按拖拽调换顺序',
         '任务视图增加优先级一列；创建人一列位置调整到后面',
@@ -292,6 +297,21 @@ window.__ModuleLoader__.load({
       todayReminderStore.listeners.add(listener);
       listener(todayReminderStore.enabled);
       return () => todayReminderStore.listeners.delete(listener);
+    }
+
+    // 禅道工作台自己已经展示任务列表，工作台打开期间让「今日待办」浮窗暂时隐去，
+    // 避免它盖住任务表格右侧的「所属迭代」等可点击列。
+    const todayReminderPanel = { open: false, listeners: new Set() };
+    function setTodayReminderPanelOpen(open) {
+      const next = Boolean(open);
+      if (todayReminderPanel.open === next) return;
+      todayReminderPanel.open = next;
+      for (const listener of todayReminderPanel.listeners) listener(next);
+    }
+    function subscribeTodayReminderPanel(listener) {
+      todayReminderPanel.listeners.add(listener);
+      listener(todayReminderPanel.open);
+      return () => todayReminderPanel.listeners.delete(listener);
     }
 
     function todayReminderSeen() {
@@ -583,6 +603,73 @@ window.__ModuleLoader__.load({
     function saveDefaultView(value) {
       try {
         if (DEFAULT_VIEW_OPTIONS.some((item) => item.value === value)) localStorage.setItem(DEFAULT_VIEW_KEY, value);
+      } catch (error) {
+        /* storage may be unavailable */
+      }
+    }
+
+    // 工作台本次 DSH 会话的位置：会话内重新进入/刷新页面都恢复上次视图和筛选；
+    // 完全退出 DSH 后 sessionStorage 清空，重新走系统设置里的默认视图。
+    const WORKBENCH_SESSION_KEY = 'dsh-zentao-workbench-session-v1';
+    const WORKBENCH_SESSION_PAGE_SIZES = [10, 20, 50, 100, 200];
+
+    function sessionObject(value) {
+      return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    }
+
+    function sessionText(value) {
+      return typeof value === 'string' ? value : '';
+    }
+
+    function sessionList(value) {
+      return Array.isArray(value) ? value.map((item) => String(item)).filter((item) => item !== '') : [];
+    }
+
+    function sessionNumber(value, fallback, min, max) {
+      const number = Number(value);
+      if (!Number.isFinite(number)) return fallback;
+      if (min !== undefined && number < min) return fallback;
+      if (max !== undefined && number > max) return fallback;
+      return number;
+    }
+
+    function sessionPageSize(value, fallback) {
+      const number = Number(value);
+      return WORKBENCH_SESSION_PAGE_SIZES.includes(number) ? number : fallback;
+    }
+
+    function sessionSort(value, fallback) {
+      const saved = sessionObject(value);
+      if (!saved.key || typeof saved.key !== 'string') return fallback;
+      return { key: saved.key, dir: saved.dir === -1 ? -1 : 1 };
+    }
+
+    function sessionDate(value, fallback) {
+      return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : fallback;
+    }
+
+    function loadWorkbenchSession() {
+      try {
+        const raw = sessionStorage.getItem(WORKBENCH_SESSION_KEY);
+        return sessionObject(raw ? JSON.parse(raw) : null);
+      } catch (error) {
+        return {};
+      }
+    }
+
+    function saveWorkbenchSession(state) {
+      try {
+        sessionStorage.setItem(WORKBENCH_SESSION_KEY, JSON.stringify(state));
+      } catch (error) {
+        /* storage may be unavailable */
+      }
+    }
+
+    function saveWorkbenchScroll(scroll) {
+      try {
+        const current = loadWorkbenchSession();
+        current.scroll = scroll;
+        sessionStorage.setItem(WORKBENCH_SESSION_KEY, JSON.stringify(current));
       } catch (error) {
         /* storage may be unavailable */
       }
@@ -1707,6 +1794,7 @@ window.__ModuleLoader__.load({
       const n = Number(priority);
       if (n === 1) return 'error';
       if (n === 2) return 'warning';
+      if (n === 3) return 'primary';
       return 'default';
     }
 
@@ -2017,7 +2105,226 @@ window.__ModuleLoader__.load({
       return btoa(binary);
     }
 
+    // 会话内保存视图/筛选/滚动位置。必须作为 hook 在 Workbench 任何提前 return 之前调用。
+    function useWorkbenchSessionState(config) {
+      const {
+        view,
+        chatMode,
+        rootRef,
+        scrollPositionsRef,
+        viewRef,
+        filter,
+        openProjects,
+        searchOpen,
+        sort,
+        projectsCount,
+        execsCount,
+        teamTasks,
+        teamStories,
+        teamBugs,
+        teamIterations,
+        loading,
+        calendarMonth,
+        dashboard,
+        myTasks,
+        teamBrief,
+        selection,
+        tab,
+        teamTab,
+        teamFilters,
+        teamSort,
+        teamPage,
+        teamPageSize,
+        closedFilters,
+        closedSort,
+        closedPage,
+        closedPageSize,
+        bugFilters,
+        bugSort,
+        bugPage,
+        bugPageSize,
+        reqFilters,
+        reqSort,
+        reqPage,
+        reqPageSize,
+        iterFilters,
+        iterSort,
+        iterPage,
+        iterPageSize,
+        calendarMode,
+        selectedDate,
+        weekAnchor,
+      } = config;
+
+      useEffect(() => {
+        viewRef.current = view;
+      }, [view]);
+
+      const listScrollKey = 'list:' + (Number(selection.executionId) || 0) + ':' + tab;
+      const teamScrollKey = 'team:' + (teamTab === 'closed' ? 'closed' : 'open');
+      const scrollKeysRef = useRef({ list: '', team: '' });
+      scrollKeysRef.current = { list: listScrollKey, team: teamScrollKey };
+
+      useEffect(() => {
+        let timer = 0;
+        const persist = () => saveWorkbenchScroll(scrollPositionsRef.current);
+        const onScroll = (event) => {
+          const target = event.target;
+          const root = rootRef.current;
+          if (!target || !target.classList || !root || !root.contains(target)) return;
+          let key = '';
+          if (target.classList.contains('zt-team-body')) {
+            key = viewRef.current === 'team' ? scrollKeysRef.current.team : viewRef.current || '';
+          } else if (target.classList.contains('zt-table-wrap')) key = scrollKeysRef.current.list;
+          else if (target.classList.contains('zt-tree')) key = 'list:tree';
+          else if (target.classList.contains('zt-dashboard')) key = viewRef.current || '';
+          if (!key) return;
+          scrollPositionsRef.current[key] = target.scrollTop;
+          clearTimeout(timer);
+          timer = setTimeout(persist, 120);
+        };
+        document.addEventListener('scroll', onScroll, true);
+        return () => {
+          document.removeEventListener('scroll', onScroll, true);
+          clearTimeout(timer);
+          persist();
+        };
+      }, []);
+
+      const restoredScrollRef = useRef('');
+      useEffect(() => {
+        if (chatMode === null) return undefined;
+        const listKey = 'list:' + (Number(selection.executionId) || 0) + ':' + tab;
+        const teamKey = 'team:' + (teamTab === 'closed' ? 'closed' : 'open');
+        const signature = view + '|' + listKey + '|' + teamKey;
+        if (restoredScrollRef.current === signature) return undefined;
+        const pairs =
+          view === 'list'
+            ? [
+                [listKey, '.zt-table-wrap'],
+                ['list:tree', '.zt-tree'],
+              ]
+            : view === 'team'
+              ? [[teamKey, '.zt-team-body']]
+            : view === 'dashboard' || view === 'calendar'
+              ? [[view, '.zt-dashboard']]
+              : [[view, '.zt-team-body']];
+        const pending = pairs
+          .map(([key, selector]) => ({ key, selector, saved: scrollPositionsRef.current[key] }))
+          .filter((item) => typeof item.saved === 'number' && Number.isFinite(item.saved) && item.saved > 0);
+        if (!pending.length) {
+          restoredScrollRef.current = signature;
+          return undefined;
+        }
+        let cancelled = false;
+        let timer = 0;
+        let tries = 0;
+        const attempt = () => {
+          if (cancelled) return;
+          const root = rootRef.current;
+          let waiting = false;
+          for (const item of pending) {
+            const element = root ? root.querySelector(item.selector) : null;
+            if (element && element.scrollHeight > element.clientHeight) {
+              element.scrollTop = Math.min(item.saved, element.scrollHeight - element.clientHeight);
+            } else {
+              waiting = true;
+            }
+          }
+          if (!waiting) {
+            restoredScrollRef.current = signature;
+            return;
+          }
+          if (tries < 20) {
+            tries += 1;
+            timer = setTimeout(attempt, 150);
+          } else {
+            restoredScrollRef.current = signature;
+          }
+        };
+        timer = setTimeout(attempt, 80);
+        return () => {
+          cancelled = true;
+          clearTimeout(timer);
+        };
+      }, [
+        chatMode,
+        view,
+        selection.executionId,
+        tab,
+        teamTab,
+        projectsCount,
+        execsCount,
+        teamTasks.loaded,
+        teamTasks.loading,
+        teamStories.loaded,
+        teamStories.loading,
+        teamBugs.loaded,
+        teamBugs.loading,
+        teamIterations.loaded,
+        teamIterations.loading,
+        loading,
+        calendarMonth,
+        dashboard.loading,
+        myTasks.loading,
+        teamBrief.loading,
+      ]);
+
+      useEffect(() => {
+        saveWorkbenchSession({
+          v: 1,
+          view,
+          list: { selection, tab, openProjects, filter, searchOpen, sort },
+          team: { tab: teamTab, filters: teamFilters, sort: teamSort, page: teamPage, pageSize: teamPageSize },
+          closed: { filters: closedFilters, sort: closedSort, page: closedPage, pageSize: closedPageSize },
+          bugs: { filters: bugFilters, sort: bugSort, page: bugPage, pageSize: bugPageSize },
+          stories: { filters: reqFilters, sort: reqSort, page: reqPage, pageSize: reqPageSize },
+          iterations: { filters: iterFilters, sort: iterSort, page: iterPage, pageSize: iterPageSize },
+          calendar: { month: calendarMonth, mode: calendarMode, selectedDate, weekAnchor },
+          scroll: scrollPositionsRef.current,
+        });
+      }, [
+        view,
+        selection,
+        tab,
+        openProjects,
+        filter,
+        searchOpen,
+        sort,
+        teamTab,
+        teamFilters,
+        teamSort,
+        teamPage,
+        teamPageSize,
+        closedFilters,
+        closedSort,
+        closedPage,
+        closedPageSize,
+        bugFilters,
+        bugSort,
+        bugPage,
+        bugPageSize,
+        reqFilters,
+        reqSort,
+        reqPage,
+        reqPageSize,
+        iterFilters,
+        iterSort,
+        iterPage,
+        iterPageSize,
+        calendarMonth,
+        calendarMode,
+        selectedDate,
+        weekAnchor,
+      ]);
+    }
+
     function Workbench(props) {
+      // 工作台挂载即代表禅道主面板处于激活状态；离开时恢复「今日待办」浮窗。
+      useEffect(() => {
+        setTodayReminderPanelOpen(true);
+        return () => setTodayReminderPanelOpen(false);
+      }, []);
       const layoutSvc = props.layout;
       const isMac = (() => {
         try {
@@ -2027,15 +2334,49 @@ window.__ModuleLoader__.load({
         }
       })();
       const [layout, setLayout] = useState(loadLayout);
+      // 本次 DSH 会话的位置：重新进入/刷新后恢复；完全退出 DSH 后回到系统设置的默认视图。
+      const initialReminder = todayTasksPending();
+      const [bootSession] = useState(() => (initialReminder ? {} : loadWorkbenchSession()));
+      const bootSessionView = typeof bootSession.view === 'string' ? bootSession.view : '';
+      const savedListView = sessionObject(bootSession.list);
+      const savedListSelection = sessionObject(savedListView.selection);
+      const savedTeamView = sessionObject(bootSession.team);
+      const savedClosedView = sessionObject(bootSession.closed);
+      const savedBugsView = sessionObject(bootSession.bugs);
+      const savedStoriesView = sessionObject(bootSession.stories);
+      const savedIterationsView = sessionObject(bootSession.iterations);
+      const savedCalendarView = sessionObject(bootSession.calendar);
+      const bootToday = (() => {
+        const now = new Date();
+        return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      })();
+      const scrollPositionsRef = useRef(sessionObject(bootSession.scroll));
+      const viewRef = useRef(bootSessionView);
       const [projects, setProjects] = useState([]);
       const [baseUrl, setBaseUrl] = useState('');
       const [treeError, setTreeError] = useState('');
       const [treeBusy, setTreeBusy] = useState(false);
-      const [filter, setFilter] = useState('');
-      const [openProjects, setOpenProjects] = useState({});
+      const [filter, setFilter] = useState(() => sessionText(savedListView.filter));
+      const [openProjects, setOpenProjects] = useState(() => {
+        const saved = sessionObject(savedListView.openProjects);
+        const next = {};
+        for (const id of Object.keys(saved)) {
+          if (saved[id] && Number(id)) next[Number(id)] = true;
+        }
+        const selectedProject = Number(savedListSelection.projectId) || 0;
+        if (selectedProject) next[selectedProject] = true;
+        return next;
+      });
       const [execs, setExecs] = useState({});
-      const [selection, setSelection] = useState({ projectId: 0, projectName: '', executionId: 0, executionName: '' });
-      const [tab, setTab] = useState('task');
+      const [selection, setSelection] = useState(() => ({
+        projectId: Number(savedListSelection.projectId) || 0,
+        projectName: sessionText(savedListSelection.projectName),
+        executionId: Number(savedListSelection.executionId) || 0,
+        executionName: sessionText(savedListSelection.executionName),
+      }));
+      const [tab, setTab] = useState(() =>
+        ['story', 'task', 'bug', 'testtask', 'report'].includes(savedListView.tab) ? savedListView.tab : 'task',
+      );
       const [me, setMe] = useState({ account: '', realname: '' });
       const [onlyMine, setOnlyMine] = useState(() => {
         try {
@@ -2045,9 +2386,12 @@ window.__ModuleLoader__.load({
         }
       });
       const [items, setItems] = useState({ story: [], bug: [], task: [], testtask: [], report: [] });
-      // 每次打开软件默认进入仪表盘；从今日待办提醒进入时直接落到「全员任务」。
-      const initialReminder = todayTasksPending();
-      const [view, setView] = useState(() => (initialReminder ? 'team' : loadDefaultView()));
+      // 从今日待办提醒进入时直接落到「全员任务」；否则恢复本次会话视图，再退回系统设置的默认视图。
+      const [view, setView] = useState(() => {
+        if (initialReminder) return 'team';
+        if (DEFAULT_VIEW_OPTIONS.some((item) => item.value === bootSessionView)) return bootSessionView;
+        return loadDefaultView();
+      });
       const [navOrder, setNavOrder] = useState(loadNavOrder);
       const [navDraggingKey, setNavDraggingKey] = useState('');
       const navOrderRef = useRef(navOrder);
@@ -2077,31 +2421,67 @@ window.__ModuleLoader__.load({
       const [teamTasks, setTeamTasks] = useState(() => readSnapshotState('dsh-zentao-team-tasks-v1', { tasks: [], members: [], executions: [], loaded: false }));
       const [teamStories, setTeamStories] = useState(() => readSnapshotState('dsh-zentao-team-stories-v1', { stories: [], members: [], iterations: [], loaded: false }));
       const [teamBugs, setTeamBugs] = useState(() => readSnapshotState('dsh-zentao-team-bugs-v1', { bugs: [], loaded: false }));
-      const [bugFilters, setBugFilters] = useState({ status: [], member: [], execution: [], resolvedFrom: '', resolvedTo: '', q: '' });
-      const [bugSort, setBugSort] = useState({ key: 'status', dir: 1 });
-      const [bugPage, setBugPage] = useState(1);
-      const [bugPageSize, setBugPageSize] = useState(20);
-      const [reqFilters, setReqFilters] = useState({ execution: [], member: [], status: [], stage: [], q: '', closedFrom: '', closedTo: '' });
-      const [reqPage, setReqPage] = useState(1);
-      const [reqPageSize, setReqPageSize] = useState(20);
+      const [bugFilters, setBugFilters] = useState(() => {
+        const raw = sessionObject(savedBugsView.filters);
+        return {
+          status: sessionList(raw.status),
+          member: sessionList(raw.member),
+          execution: sessionList(raw.execution),
+          resolvedFrom: sessionText(raw.resolvedFrom),
+          resolvedTo: sessionText(raw.resolvedTo),
+          q: sessionText(raw.q),
+        };
+      });
+      const [bugSort, setBugSort] = useState(() => sessionSort(savedBugsView.sort, { key: 'status', dir: 1 }));
+      const [bugPage, setBugPage] = useState(() => sessionNumber(savedBugsView.page, 1, 1, 100000));
+      const [bugPageSize, setBugPageSize] = useState(() => sessionPageSize(savedBugsView.pageSize, 20));
+      const [reqFilters, setReqFilters] = useState(() => {
+        const raw = sessionObject(savedStoriesView.filters);
+        return {
+          execution: sessionList(raw.execution),
+          member: sessionList(raw.member),
+          status: sessionList(raw.status),
+          stage: sessionList(raw.stage),
+          q: sessionText(raw.q),
+          closedFrom: sessionText(raw.closedFrom),
+          closedTo: sessionText(raw.closedTo),
+        };
+      });
+      const [reqPage, setReqPage] = useState(() => sessionNumber(savedStoriesView.page, 1, 1, 100000));
+      const [reqPageSize, setReqPageSize] = useState(() => sessionPageSize(savedStoriesView.pageSize, 20));
       // 默认按状态排：已激活（active）在前，其余按 变更 > 研发中… 的固定优先级
-      const [reqSort, setReqSort] = useState({ key: 'status', dir: 1 });
+      const [reqSort, setReqSort] = useState(() => sessionSort(savedStoriesView.sort, { key: 'status', dir: 1 }));
       const [reqSelected, setReqSelected] = useState([]);
       const [reqBulkBusy, setReqBulkBusy] = useState(false);
       const [reqCell, setReqCell] = useState(null);
       const [teamIterations, setTeamIterations] = useState(() => readSnapshotState('dsh-zentao-team-iterations-v1', { iterations: [], loaded: false }));
-      const [iterFilters, setIterFilters] = useState({ project: [], status: [], delayed: [], q: '' });
-      const [iterPage, setIterPage] = useState(1);
-      const [iterPageSize, setIterPageSize] = useState(20);
-      const [iterSort, setIterSort] = useState({ key: 'priority', dir: 1 });
+      const [iterFilters, setIterFilters] = useState(() => {
+        const raw = sessionObject(savedIterationsView.filters);
+        return {
+          project: sessionList(raw.project),
+          status: sessionList(raw.status),
+          delayed: sessionList(raw.delayed),
+          q: sessionText(raw.q),
+        };
+      });
+      const [iterPage, setIterPage] = useState(() => sessionNumber(savedIterationsView.page, 1, 1, 100000));
+      const [iterPageSize, setIterPageSize] = useState(() => sessionPageSize(savedIterationsView.pageSize, 20));
+      const [iterSort, setIterSort] = useState(() => sessionSort(savedIterationsView.sort, { key: 'priority', dir: 1 }));
       const [iterSelected, setIterSelected] = useState([]);
-      const [teamFilters, setTeamFilters] = useState(() =>
-        initialReminder
-          ? { member: [], execution: [], status: ['__todo__'], start: '', end: '', q: '' }
-          : { member: [], execution: [], status: [], start: '', end: '', q: '' },
-      );
+      const [teamFilters, setTeamFilters] = useState(() => {
+        if (initialReminder) return { member: [], execution: [], status: ['__todo__'], start: '', end: '', q: '' };
+        const raw = sessionObject(savedTeamView.filters);
+        return {
+          member: sessionList(raw.member),
+          execution: sessionList(raw.execution),
+          status: sessionList(raw.status),
+          start: sessionText(raw.start),
+          end: sessionText(raw.end),
+          q: sessionText(raw.q),
+        };
+      });
       // 默认按「延期 → 未开始 → 进行中 → 已完成 → 已暂停 → 已取消」排，延期内部按天数从长到短
-      const [teamSort, setTeamSort] = useState({ key: 'taskOrder', dir: 1 });
+      const [teamSort, setTeamSort] = useState(() => sessionSort(savedTeamView.sort, { key: 'taskOrder', dir: 1 }));
       // 「任务总览」是否显示 0 任务的成员卡片（默认显示）
       const [showEmptyMemberCards, setShowEmptyMemberCards] = useState(() => {
         try {
@@ -2121,15 +2501,15 @@ window.__ModuleLoader__.load({
           return next;
         });
       };
-      const [teamPage, setTeamPage] = useState(1);
-      const [teamPageSize, setTeamPageSize] = useState(20);
+      const [teamPage, setTeamPage] = useState(() => sessionNumber(savedTeamView.page, 1, 1, 100000));
+      const [teamPageSize, setTeamPageSize] = useState(() => sessionPageSize(savedTeamView.pageSize, 20));
       const [teamExporting, setTeamExporting] = useState(false);
       const [teamSelected, setTeamSelected] = useState([]);
       const [teamBulkDelete, setTeamBulkDelete] = useState(null);
       const [teamBlankMenu, setTeamBlankMenu] = useState(null);
       const [taskIterPicker, setTaskIterPicker] = useState(null);
       const [teamBulkBusy, setTeamBulkBusy] = useState(false);
-      const [teamTab, setTeamTab] = useState('open');
+      const [teamTab, setTeamTab] = useState(() => (savedTeamView.tab === 'closed' ? 'closed' : 'open'));
       useEffect(() => {
         const applyTodayTasks = (account) => {
           const next = {
@@ -2180,10 +2560,19 @@ window.__ModuleLoader__.load({
           .catch(() => {});
         // Initial reminder target is consumed once for this mount.
       }, []);
-      const [closedFilters, setClosedFilters] = useState({ member: [], execution: [], start: '', end: '', q: '' });
-      const [closedSort, setClosedSort] = useState({ key: 'resolvedDate', dir: 1 });
-      const [closedPage, setClosedPage] = useState(1);
-      const [closedPageSize, setClosedPageSize] = useState(20);
+      const [closedFilters, setClosedFilters] = useState(() => {
+        const raw = sessionObject(savedClosedView.filters);
+        return {
+          member: sessionList(raw.member),
+          execution: sessionList(raw.execution),
+          start: sessionText(raw.start),
+          end: sessionText(raw.end),
+          q: sessionText(raw.q),
+        };
+      });
+      const [closedSort, setClosedSort] = useState(() => sessionSort(savedClosedView.sort, { key: 'resolvedDate', dir: 1 }));
+      const [closedPage, setClosedPage] = useState(() => sessionNumber(savedClosedView.page, 1, 1, 100000));
+      const [closedPageSize, setClosedPageSize] = useState(() => sessionPageSize(savedClosedView.pageSize, 20));
       const closedStartPickerRef = useRef(null);
       const closedEndPickerRef = useRef(null);
       const [closedColWidths, setClosedColWidths] = useState(() => {
@@ -2409,10 +2798,18 @@ window.__ModuleLoader__.load({
       });
       const burnBusyRef = useRef(false);
       const [calendarMonth, setCalendarMonth] = useState(() => {
+        const saved = sessionObject(savedCalendarView.month);
+        const year = Number(saved.year);
+        const month = Number(saved.month);
+        if (year >= 2000 && year <= 2100 && month >= 1 && month <= 12) return { year, month };
         const now = new Date();
         return { year: now.getFullYear(), month: now.getMonth() + 1 };
       });
-      const [calendarMode, setCalendarMode] = useState(() => loadCalendarMode());
+      const [calendarMode, setCalendarMode] = useState(() =>
+        CALENDAR_MODE_OPTIONS.some((item) => item.value === savedCalendarView.mode)
+          ? savedCalendarView.mode
+          : loadCalendarMode(),
+      );
       const [showDoneTasks, setShowDoneTasks] = useState(() => {
         try {
           return localStorage.getItem('dsh-zentao-calendar-done-v1') !== '0';
@@ -2519,6 +2916,7 @@ window.__ModuleLoader__.load({
       const [quickAssigneeUsers, setQuickAssigneeUsers] = useState([]);
       const [quickAssigneeManual, setQuickAssigneeManual] = useState('');
       const [quickIterationManual, setQuickIterationManual] = useState('');
+      const [quickPriority, setQuickPriority] = useState('3');
       const [quickDateManual, setQuickDateManual] = useState('');
       const [quickDateOpen, setQuickDateOpen] = useState(false);
       const [quickDateCursor, setQuickDateCursor] = useState(() => naturalTodayKey().slice(0, 7));
@@ -2952,8 +3350,7 @@ window.__ModuleLoader__.load({
         return () => clearInterval(timer);
       }, []);
       const [selectedDate, setSelectedDate] = useState(() => {
-        const now = new Date();
-        return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        return sessionDate(savedCalendarView.selectedDate, bootToday);
       });
 
       useEffect(() => {
@@ -2961,8 +3358,7 @@ window.__ModuleLoader__.load({
         setDayDetail(null);
       }, [selectedDate]);
       const [weekAnchor, setWeekAnchor] = useState(() => {
-        const now = new Date();
-        return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        return sessionDate(savedCalendarView.weekAnchor, bootToday);
       });
       // 日历/仪表盘打开时先用上一次的快照秒渲染，网络结果随后覆盖。
       const [myTasks, setMyTasks] = useState(() => {
@@ -3083,7 +3479,13 @@ window.__ModuleLoader__.load({
       const [completingTasks, setCompletingTasks] = useState([]);
       const dragTaskRef = useRef(null);
       const modalDialogRef = useRef(null);
-      const [sort, setSort] = useState({ key: '', dir: 'asc' });
+      const [sort, setSort] = useState(() => {
+        const raw = sessionObject(savedListView.sort);
+        return {
+          key: typeof raw.key === 'string' ? raw.key : '',
+          dir: raw.dir === 'desc' ? 'desc' : 'asc',
+        };
+      });
       const [showActiveOnly, setShowActiveOnly] = useState(() => {
         const stored = readShowActiveOnly();
         return stored === null ? true : stored;
@@ -3101,7 +3503,9 @@ window.__ModuleLoader__.load({
       const [statusMenu, setStatusMenu] = useState(null);
       const [actionError, setActionError] = useState('');
       const [chatMode, setChatMode] = useState(null);
-      const [searchOpen, setSearchOpen] = useState(false);
+      const [searchOpen, setSearchOpen] = useState(
+        () => savedListView.searchOpen === true || sessionText(savedListView.filter) !== '',
+      );
       const searchInputRef = useRef(null);
       const [treeSort, setTreeSort] = useState(loadTreeSort);
       const [composerMenu, setComposerMenu] = useState(null);
@@ -3345,6 +3749,54 @@ window.__ModuleLoader__.load({
       const scrollRef = useRef(null);
       const busyRef = useRef(false);
       const rootRef = useRef(null);
+      useWorkbenchSessionState({
+        view,
+        chatMode,
+        rootRef,
+        scrollPositionsRef,
+        viewRef,
+        filter,
+        openProjects,
+        searchOpen,
+        sort,
+        projectsCount: projects.length,
+        execsCount: Object.keys(execs).length,
+        teamTasks,
+        teamStories,
+        teamBugs,
+        teamIterations,
+        loading,
+        calendarMonth,
+        dashboard,
+        myTasks,
+        teamBrief,
+        selection,
+        tab,
+        teamTab,
+        teamFilters,
+        teamSort,
+        teamPage,
+        teamPageSize,
+        closedFilters,
+        closedSort,
+        closedPage,
+        closedPageSize,
+        bugFilters,
+        bugSort,
+        bugPage,
+        bugPageSize,
+        reqFilters,
+        reqSort,
+        reqPage,
+        reqPageSize,
+        iterFilters,
+        iterSort,
+        iterPage,
+        iterPageSize,
+        calendarMode,
+        selectedDate,
+        weekAnchor,
+      });
       const fittedWidthRef = useRef(0);
       const leftFoldSuppressedRef = useRef(false);
       const flowStartRef = useRef(null);
@@ -5704,6 +6156,7 @@ window.__ModuleLoader__.load({
       }, [itemModal]);
 
       const openTaskModal = async (date, presetExecutionId, options) => {
+        const presetAssignee = options && options.assignedTo ? String(options.assignedTo) : '';
         const fallbackDate = (() => {
           const now = new Date();
           return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -5727,7 +6180,9 @@ window.__ModuleLoader__.load({
           // 用户手动选过迭代后，就不再按标题自动匹配
           iterationPicked: Boolean(presetExecutionId),
           projectId: 0,
-          assignedTo: me.account || '',
+          assignedTo: presetAssignee || me.account || '',
+          preferredAssignee: presetAssignee,
+          assigneePicked: false,
           iterationOpen: false,
           iterationQuery: '',
           assigneeOpen: false,
@@ -5766,7 +6221,9 @@ window.__ModuleLoader__.load({
               value: user.value || user.account || '',
               label: user.label || user.name || user.account || '',
             })).filter((user) => user.value);
-            if (cachedMembers.length) {
+            const hasPresetAssignee =
+              !presetAssignee || cachedMembers.some((user) => String(user.value) === presetAssignee);
+            if (cachedMembers.length && hasPresetAssignee) {
               setTaskModal((prev) => (prev ? Object.assign({}, prev, { users: cachedMembers, loadingUsers: false }) : prev));
             } else {
               loadTaskModalUsers(preset.id);
@@ -6724,6 +7181,26 @@ window.__ModuleLoader__.load({
         setOpenProjects((prev) => Object.assign({}, prev, { [project.id]: !open }));
         if (!open && !execs[project.id]) loadExecs(project.id);
       };
+
+      // Re-enter a restored project view: expand the saved tree and make sure
+      // the restored project's iterations are loaded.
+      const restoredTreeRef = useRef(
+        Boolean(
+          Object.keys(sessionObject(savedListView.openProjects)).length || Number(savedListSelection.projectId),
+        ),
+      );
+      useEffect(() => {
+        if (!restoredTreeRef.current || !projects.length) return;
+        restoredTreeRef.current = false;
+        const ids = new Set();
+        if (selection.projectId) ids.add(Number(selection.projectId));
+        for (const id of Object.keys(openProjects)) {
+          if (openProjects[id]) ids.add(Number(id));
+        }
+        ids.forEach((id) => {
+          if (id && !execs[id]) loadExecs(id);
+        });
+      }, [projects, openProjects, selection.projectId, execs, loadExecs]);
 
       const togglePinned = (project, execution) => {
         setPinned((prev) => {
@@ -8119,7 +8596,7 @@ window.__ModuleLoader__.load({
         event.stopPropagation();
         const rect = event.currentTarget.getBoundingClientRect();
         setActionError('');
-        setCellEditor({ item, field, x: rect.left, y: rect.bottom + 6, options: [], loading: true, busy: false });
+        setCellEditor({ item, field, x: rect.left, y: rect.bottom + 6, options: [], loading: true, busy: false, query: '' });
         const fail = (message) => {
           setCellEditor(null);
           setActionError(message);
@@ -8219,7 +8696,12 @@ window.__ModuleLoader__.load({
               setCellEditor((prev) =>
                 prev && prev.item === item && prev.field === field
                   ? Object.assign({}, prev, {
-                      options: options.map((option) => ({ value: option.value, label: option.label })),
+                      options: options.map((option) => ({
+                        value: option.value,
+                        label: option.label,
+                        status: option.status || '',
+                        statusText: option.statusText || '',
+                      })),
                       loading: false,
                     })
                   : prev,
@@ -8793,7 +9275,7 @@ window.__ModuleLoader__.load({
                 title,
                 description: '',
                 assignedTo: quickAssigneeAccount,
-                priority: 3,
+                priority: Number(quickPriority) || 3,
                 deadline,
                 estStarted: deadline,
                 estimate:
@@ -8841,6 +9323,7 @@ window.__ModuleLoader__.load({
                 title,
                 status: 'wait',
                 statusText: '未开始',
+                priority: Number(quickPriority) || 3,
                 deadline,
                 estStarted: deadline,
                 estimate,
@@ -9150,7 +9633,20 @@ window.__ModuleLoader__.load({
               ),
               quickDateOpen ? renderQuickDatePicker() : null,
             ),
-            ' · 优先级 P3 · 重复词按单次创建 · Enter 添加，Shift+Enter 换行',
+            ' · 优先级：',
+            h(
+              'select',
+              {
+                className: 'zt-quick-add-priority',
+                value: String(quickPriority || '3'),
+                title: '点击修改优先级',
+                'aria-label': '选择优先级',
+                disabled: quickAddBusy,
+                onChange: (event) => setQuickPriority(event.target.value),
+              },
+              [1, 2, 3].map((value) => h('option', { key: value, value: String(value) }, 'P' + value)),
+            ),
+            ' · 重复词按单次创建 · Enter 添加，Shift+Enter 换行',
           ),
           quickAddMessage
             ? h(
@@ -10473,7 +10969,7 @@ window.__ModuleLoader__.load({
                                 executionId: String(executionId),
                                 projectId: item.projectId,
                                 iterationPicked: true,
-                                assignedTo: '',
+                                assignedTo: prev.assigneePicked ? prev.assignedTo : prev.preferredAssignee || '',
                                 users: [],
                                 storyId: '',
                                 storyQuery: '',
@@ -11010,7 +11506,7 @@ window.__ModuleLoader__.load({
                                     'zt-select-option' + (taskModal.assignedTo === user.value ? ' zt-select-option-active' : ''),
                                   onClick: (event) => {
                                     event.stopPropagation();
-                                    setTaskModal((prev) => (prev ? Object.assign({}, prev, { assignedTo: user.value, assigneeOpen: false }) : prev));
+                                    setTaskModal((prev) => (prev ? Object.assign({}, prev, { assignedTo: user.value, assigneePicked: true, assigneeOpen: false }) : prev));
                                   },
                                 },
                                 h('span', { className: 'zt-select-option-label' }, user.label),
@@ -12781,11 +13277,17 @@ window.__ModuleLoader__.load({
         const now = new Date();
         const key = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
         const activeFilters = activeTab === 'closed' ? closedFilters : teamFilters;
+        const memberFilter = Array.isArray(activeFilters.member)
+          ? activeFilters.member
+          : activeFilters.member
+            ? [activeFilters.member]
+            : [];
+        const presetAssignee = memberFilter.length === 1 ? memberFilter[0] : '';
         const executionId =
           (Array.isArray(activeFilters.execution) ? activeFilters.execution[0] : activeFilters.execution) ||
           (selection && selection.executionId) ||
           '';
-        openTaskModal(key, executionId);
+        openTaskModal(key, executionId, presetAssignee ? { assignedTo: presetAssignee } : undefined);
       };
 
       // 列表空白处右键：只在没点到任务行时接管，避免抢掉行内菜单
@@ -14928,13 +15430,20 @@ window.__ModuleLoader__.load({
 
       const cellPopup = (() => {
         if (!cellEditor) return null;
-        const width = 240;
+        const isExecution = cellEditor.field === 'execution';
+        const width = isExecution ? 340 : 240;
         const viewportW = typeof window !== 'undefined' ? window.innerWidth || 1200 : 1200;
         const viewportH = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
         const left = clamp(cellEditor.x, 8, Math.max(8, viewportW - width - 8));
+        const query = String(cellEditor.query || '').trim().toLowerCase();
+        const visibleOptions = isExecution && query
+          ? cellEditor.options.filter((option) =>
+              (String(option.label || '') + ' ' + String(option.statusText || '')).toLowerCase().includes(query),
+            )
+          : cellEditor.options;
         const estimated = cellEditor.loading
           ? Math.min(120, viewportH - 16)
-          : Math.min(viewportH - 16, 52 + cellEditor.options.length * 34);
+          : Math.min(viewportH - 16, 52 + (isExecution ? 44 : 0) + visibleOptions.length * 34);
         const top = clamp(cellEditor.y, 8, Math.max(8, viewportH - estimated - 8));
         const current = cellCurrentText(cellEditor);
         return h(
@@ -14969,6 +15478,29 @@ window.__ModuleLoader__.load({
                         : '修改状态'
                     : '指派给',
             ),
+            isExecution && !cellEditor.loading
+              ? h(
+                  'div',
+                  { className: 'zt-select-search-wrap', onClick: (event) => event.stopPropagation() },
+                  h('input', {
+                    className: 'zt-select-search',
+                    type: 'search',
+                    placeholder: '输入关键词搜索迭代…',
+                    value: cellEditor.query || '',
+                    autoFocus: true,
+                    onChange: (event) =>
+                      setCellEditor((prev) =>
+                        prev && prev.field === 'execution' ? Object.assign({}, prev, { query: event.target.value }) : prev,
+                      ),
+                    onKeyDown: (event) => {
+                      if (event.key === 'Escape') {
+                        event.stopPropagation();
+                        closeCellEditor();
+                      }
+                    },
+                  }),
+                )
+              : null,
             cellEditor.field === 'deadline'
               ? h(
                   'div',
@@ -14999,11 +15531,17 @@ window.__ModuleLoader__.load({
                 )
               : cellEditor.loading
               ? h('div', { className: 'zt-popup-loading' }, '加载中…')
+              : isExecution && !visibleOptions.length
+              ? h('div', { className: 'zt-popup-loading' }, query ? '没有匹配的迭代' : '暂无可用迭代')
               : h(
                   'div',
                   { className: 'zt-popup-list' },
-                  cellEditor.options.map((option) => {
-                    const active = option.label === current;
+                  visibleOptions.map((option) => {
+                    const active = isExecution
+                      ? option.value === String(cellEditor.item.executionId || '') ||
+                        (Boolean(current) && String(option.label || '').endsWith(' / ' + current))
+                      : option.label === current;
+                    const statusText = option.statusText || (option.status === 'doing' ? '进行中' : option.status === 'wait' ? '未开始' : '');
                     return h(
                       'button',
                       {
@@ -15015,7 +15553,15 @@ window.__ModuleLoader__.load({
                         disabled: !!cellEditor.busy,
                         onClick: () => applyCellOption(option),
                       },
-                      option.label,
+                      h('span', { className: 'zt-popup-item-label', title: option.label }, option.label),
+                      statusText
+                        ? h(
+                            'span',
+                            { className: 'zt-option-status zt-popup-item-status' },
+                            h('span', { className: 'zt-status-dot zt-status-dot-' + (option.status === 'doing' ? 'doing' : 'wait') }),
+                            h('span', { className: 'zt-option-status-text' }, statusText),
+                          )
+                        : null,
                     );
                   }),
                 ),
@@ -17109,7 +17655,7 @@ window.__ModuleLoader__.load({
                                       h('option', { key: option.value, value: option.value }, option.label),
                                     ),
                                   ),
-                                  h('span', { className: 'zt-field-hint' }, '下次打开插件时生效；今日待办提醒仍会直接进入任务列表。'),
+                                  h('span', { className: 'zt-field-hint' }, '完全退出并重新打开 DSH 后生效；本次会话会保留上次停留的视图。今日待办提醒仍会直接进入任务列表。'),
                                 ),
                                 h(
                                   'label',
@@ -19758,10 +20304,10 @@ body[data-ds-dark-theme] .zt-quick-add-input{border-color:rgba(255,255,255,.18)}
 .zt-quick-add-meta{padding:8px 16px 14px 54px;font-size:11px;line-height:16px;color:var(--td-text-color-secondary)}
 .zt-quick-add-iter{color:var(--td-text-color-brand);font-weight:600}
 .zt-quick-add-iter.is-guessed{color:var(--td-brand-color)}
-.zt-quick-add-assignee,.zt-quick-add-iter-select{max-width:160px;margin:0 2px;padding:0;border:0;background:transparent;color:var(--td-text-color-brand);font:inherit;font-weight:600;cursor:pointer;vertical-align:baseline}
+.zt-quick-add-assignee,.zt-quick-add-iter-select,.zt-quick-add-priority{max-width:160px;margin:0 2px;padding:0;border:0;background:transparent;color:var(--td-text-color-brand);font:inherit;font-weight:600;cursor:pointer;vertical-align:baseline}
 .zt-quick-add-iter-select{max-width:240px}
-.zt-quick-add-assignee:hover,.zt-quick-add-assignee:focus-visible,.zt-quick-add-iter-select:hover,.zt-quick-add-iter-select:focus-visible{color:var(--td-brand-color);outline:none;text-decoration:underline}
-.zt-quick-add-assignee option,.zt-quick-add-iter-select option{color:var(--td-text-color-primary);font-weight:400}
+.zt-quick-add-assignee:hover,.zt-quick-add-assignee:focus-visible,.zt-quick-add-iter-select:hover,.zt-quick-add-iter-select:focus-visible,.zt-quick-add-priority:hover,.zt-quick-add-priority:focus-visible{color:var(--td-brand-color);outline:none;text-decoration:underline}
+.zt-quick-add-assignee option,.zt-quick-add-iter-select option,.zt-quick-add-priority option{color:var(--td-text-color-primary);font-weight:400}
 .zt-quick-add-date-wrap{position:relative;display:inline-block}
 .zt-quick-add-date-btn{margin:0 2px;padding:0;border:0;background:transparent;color:var(--td-text-color-brand);font:inherit;font-weight:600;cursor:pointer;vertical-align:baseline}
 .zt-quick-add-date-btn.is-guessed{color:var(--td-brand-color)}
@@ -20269,7 +20815,9 @@ body[data-ds-dark-theme] .zt-root .zt-table td{border-bottom-color:rgba(255,255,
 .zt-cal-status-error{padding:2px 8px 6px;font-size:11px;line-height:16px;color:var(--td-error-color,#e34d59)}
 .zt-cal-status-pop .zt-popup-list{gap:1px}
 .zt-popup-list{display:flex;flex-direction:column;gap:2px}
-.zt-popup-item{display:flex;align-items:center;width:100%;box-sizing:border-box;padding:6px 8px;border:0;background:transparent;border-radius:var(--td-radius-default);cursor:pointer;font:var(--td-font-body-medium);color:var(--td-text-color-primary);text-align:left}
+.zt-popup-item{display:flex;align-items:center;gap:8px;width:100%;box-sizing:border-box;padding:6px 8px;border:0;background:transparent;border-radius:var(--td-radius-default);cursor:pointer;font:var(--td-font-body-medium);color:var(--td-text-color-primary);text-align:left}
+.zt-popup-item-label{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.zt-popup-item .zt-popup-item-status{flex:0 0 auto}
 .zt-popup-item-sub{justify-content:space-between;gap:10px}
 .zt-popup-item-arrow{color:var(--td-text-color-placeholder);font-size:15px;line-height:1}
 .zt-popup-layer-sub{z-index:62;pointer-events:none}
@@ -20578,6 +21126,7 @@ body[data-ds-dark-theme] .zt-root .zt-assign-toast-head{color:#f0d9a8}
 
     function TodayReminder(props) {
       const [enabled, setEnabled] = useState(todayReminderEnabled);
+      const [panelOpen, setPanelOpen] = useState(todayReminderPanel.open);
       const [visible, setVisible] = useState(false);
       const [tasks, setTasks] = useState([]);
       const [todayCount, setTodayCount] = useState(0);
@@ -20585,6 +21134,7 @@ body[data-ds-dark-theme] .zt-root .zt-assign-toast-head{color:#f0d9a8}
       const snoozeTimer = useRef(null);
 
       useEffect(() => subscribeTodayReminder(setEnabled), []);
+      useEffect(() => subscribeTodayReminderPanel(setPanelOpen), []);
       useEffect(() => () => clearTimeout(snoozeTimer.current), []);
 
       useEffect(() => {
@@ -20625,7 +21175,7 @@ body[data-ds-dark-theme] .zt-root .zt-assign-toast-head{color:#f0d9a8}
         };
       }, [enabled]);
 
-      if (!visible) return null;
+      if (!visible || panelOpen) return null;
       const today = localDateKey();
       const snooze = () => {
         setVisible(false);

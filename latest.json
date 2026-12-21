@@ -1,7 +1,7 @@
 {
-  "version": "0.2.45",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.45.zip",
-  "notes": "左侧菜单可长按拖拽排序；任务视图新增优先级列并调整创建人列位置；日历快速添加支持自动识别/手动修改指派人、迭代、日期；筛选成员任务卡片时隐藏「显示无待办卡片」开关；更新后首次打开弹出本次版本更新内容。",
-  "sha256": "620b2368fa31702e14dd414699084a5ad7715c5b7fb3aace7551cf3ef6a5e40a",
-  "size": 892626
+  "version": "0.2.46",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.46.zip",
+  "notes": "任务视图筛选单个成员后，新建任务默认指派给该成员；日历快速添加支持手动选择优先级；任务移动迭代下拉显示全部未开始/进行中迭代，支持跨项目移动。",
+  "sha256": "64904f5becbf58827456b6ad502f1cf2c7d7be8b6d4824dc4aaa386edb54fb4a",
+  "size": 897530
 }
