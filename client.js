@@ -9,56 +9,11 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION_FALLBACK = 'v0.2.48';
+    const PLUGIN_VERSION_FALLBACK = 'v0.2.49';
     const normalizePluginVersion = (value) => {
       const text = String(value || '').trim();
       return text ? (text.startsWith('v') || text.startsWith('V') ? text : 'v' + text) : '';
     };
-    const UPDATE_SEEN_VERSION_KEY = 'dsh-zentao-update-seen-version-v1';
-    const PLUGIN_UPDATE_NOTES = {
-      'v0.2.48': [
-        '修复需求列表「阶段」修改后指派人被清空的问题，修改阶段会保留原指派人',
-        '修复需求列表优先级偶尔加载不出来的问题',
-      ],
-      'v0.2.46': [
-        '任务视图筛选单个成员后，点击新建任务默认指派给该成员',
-        '日历快速添加任务支持手动选择优先级',
-        '任务移动迭代下拉显示全部未开始/进行中迭代，支持跨项目移动',
-      ],
-      'v0.2.45': [
-        '左侧菜单可长按拖拽调换顺序',
-        '任务视图增加优先级一列；创建人一列位置调整到后面',
-        '日历视图，快速添加任务的输入框，可根据内容自动识别指派人、迭代、日期。也可以手动更改。',
-        '筛选某位成员任务卡片，不再展示顶部的「显示无待办卡片」开关',
-      ],
-    };
-    const comparePluginVersion = (left, right) => {
-      const a = String(left || '').replace(/^[vV]/, '').split('.').map((part) => parseInt(part, 10) || 0);
-      const b = String(right || '').replace(/^[vV]/, '').split('.').map((part) => parseInt(part, 10) || 0);
-      const length = Math.max(a.length, b.length);
-      for (let i = 0; i < length; i += 1) {
-        if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0) ? 1 : -1;
-      }
-      return 0;
-    };
-    const UPDATE_BOOT_STATE = (() => {
-      try {
-        const previousVersion = normalizePluginVersion(localStorage.getItem(UPDATE_SEEN_VERSION_KEY));
-        let hadPluginState = false;
-        if (!previousVersion) {
-          for (let i = 0; i < localStorage.length; i += 1) {
-            const key = localStorage.key(i) || '';
-            if (key.indexOf('dsh-zentao-') === 0 && key !== UPDATE_SEEN_VERSION_KEY) {
-              hadPluginState = true;
-              break;
-            }
-          }
-        }
-        return { previousVersion, returningUser: Boolean(previousVersion) || hadPluginState };
-      } catch (error) {
-        return { previousVersion: '', returningUser: false };
-      }
-    })();
     const HEADERS = { 'x-zentao-client': '1' };
     const LAYOUT_KEY = 'dsh-zentao-layout-v1';
     const LAYOUT_VERSION = 2;
@@ -3529,7 +3484,6 @@ window.__ModuleLoader__.load({
       const [pendingImages, setPendingImages] = useState([]);
       const [updateState, setUpdateState] = useState({ checking: false, text: '', tone: '', available: '', latest: '', current: '', notes: '', applying: false, ready: '' });
       const [pluginVersion, setPluginVersion] = useState(PLUGIN_VERSION_FALLBACK);
-      const [updateNotice, setUpdateNotice] = useState(null);
       const updatePopRef = useRef(null);
       const updateBtnRef = useRef(null);
       const [modelInfo, setModelInfo] = useState({ models: [], current: '' });
@@ -4330,23 +4284,6 @@ window.__ModuleLoader__.load({
           alive = false;
         };
       }, []);
-
-      useEffect(() => {
-        const current = normalizePluginVersion(pluginVersion);
-        if (!current) return;
-        try {
-          const previous = UPDATE_BOOT_STATE.previousVersion;
-          if (previous === current) return;
-          const notes = PLUGIN_UPDATE_NOTES[current] || [];
-          const isUpgrade = !previous || comparePluginVersion(current, previous) > 0;
-          localStorage.setItem(UPDATE_SEEN_VERSION_KEY, current);
-          if (UPDATE_BOOT_STATE.returningUser && isUpgrade && notes.length) {
-            setUpdateNotice({ version: current, items: notes });
-          }
-        } catch (error) {
-          /* localStorage may be unavailable */
-        }
-      }, [pluginVersion]);
 
       const loadExecs = useCallback(async (projectId, fresh = false) => {
         setExecs((prev) => Object.assign({}, prev, { [projectId]: prev[projectId] || [] }));
@@ -18932,64 +18869,6 @@ window.__ModuleLoader__.load({
         taskDeleteDialog,
         teamBulkDeleteDialog,
         taskIterPickerDialog,
-        updateNotice
-          ? h(
-              'div',
-              {
-                className: 'zt-modal-dialog zt-update-notice-dialog',
-                onClick: () => setUpdateNotice(null),
-              },
-              h(
-                'div',
-                {
-                  className: 'zt-modal zt-update-notice-modal',
-                  role: 'dialog',
-                  'aria-modal': 'true',
-                  'aria-label': '版本更新',
-                  onClick: (event) => event.stopPropagation(),
-                },
-                h(
-                  'div',
-                  { className: 'zt-modal-head' },
-                  h('span', { className: 'zt-modal-title' }, '版本更新'),
-                  h(
-                    'button',
-                    {
-                      className: 'zt-modal-close',
-                      type: 'button',
-                      title: '关闭',
-                      'aria-label': '关闭',
-                      onClick: () => setUpdateNotice(null),
-                    },
-                    h(GlyphIcon, { name: 'close', size: 14 }),
-                  ),
-                ),
-                h(
-                  'div',
-                  { className: 'zt-modal-body' },
-                  h('div', { className: 'zt-update-notice-lead' }, '已更新到 ' + updateNotice.version + '，本次更新内容：'),
-                  h(
-                    'ol',
-                    { className: 'zt-update-notice-list' },
-                    updateNotice.items.map((text, index) => h('li', { key: index }, text)),
-                  ),
-                ),
-                h(
-                  'div',
-                  { className: 'zt-modal-foot' },
-                  h(
-                    'button',
-                    {
-                      className: 'zt-btn zt-btn-primary',
-                      type: 'button',
-                      onClick: () => setUpdateNotice(null),
-                    },
-                    '我知道了',
-                  ),
-                ),
-              ),
-            )
-          : null,
         actionError ? h('div', { className: 'zt-toast' }, actionError) : null,
         floatChat && !nativeMode
           ? h(
@@ -20699,11 +20578,6 @@ body[data-ds-dark-theme] .zt-root .zt-day-detail{background:var(--td-bg-color-co
 .zt-popup .zt-popup-item-danger svg{flex:0 0 auto}
 .zt-popup .zt-popup-item-danger:hover{background:var(--td-error-color-light,#fff0ed);color:var(--td-error-color)}
 .zt-modal-dialog.zt-confirm-dialog{z-index:1200;background:rgba(0,0,0,.28)}
-.zt-update-notice-dialog{z-index:1300;background:rgba(0,0,0,.28)}
-.zt-update-notice-modal{width:540px}
-.zt-update-notice-lead{font-size:13px;line-height:20px;color:var(--td-text-color-secondary);margin-bottom:12px}
-.zt-update-notice-list{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:10px;font-size:14px;line-height:22px;color:var(--td-text-color-primary)}
-.zt-update-notice-list li::marker{color:var(--td-brand-color);font-weight:600}
 .zt-modal.zt-modal-confirm{width:min(380px,calc(100vw - 48px));background:var(--td-bg-color-container)}.zt-modal.zt-iter-picker{width:min(460px,calc(100vw - 48px))}
 .zt-iter-picker-search{width:100%;box-sizing:border-box;height:32px;margin:8px 0 10px;padding:0 10px;border:1px solid var(--td-component-stroke);border-radius:8px;background:var(--td-bg-color-container);color:var(--td-text-color-primary);font:inherit;outline:none}
 .zt-iter-picker-search:focus{border-color:var(--td-brand-color)}
