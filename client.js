@@ -9,13 +9,17 @@ window.__ModuleLoader__.load({
 
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const PLUGIN_VERSION_FALLBACK = 'v0.2.47';
+    const PLUGIN_VERSION_FALLBACK = 'v0.2.48';
     const normalizePluginVersion = (value) => {
       const text = String(value || '').trim();
       return text ? (text.startsWith('v') || text.startsWith('V') ? text : 'v' + text) : '';
     };
     const UPDATE_SEEN_VERSION_KEY = 'dsh-zentao-update-seen-version-v1';
     const PLUGIN_UPDATE_NOTES = {
+      'v0.2.48': [
+        '修复需求列表「阶段」修改后指派人被清空的问题，修改阶段会保留原指派人',
+        '修复需求列表优先级偶尔加载不出来的问题',
+      ],
       'v0.2.46': [
         '任务视图筛选单个成员后，点击新建任务默认指派给该成员',
         '日历快速添加任务支持手动选择优先级',

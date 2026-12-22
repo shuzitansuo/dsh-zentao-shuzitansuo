@@ -1,7 +1,7 @@
 {
-  "version": "0.2.47",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.47.zip",
-  "notes": "项目视图刷新获取最新项目/迭代状态；任务视图移除「是否延期」列，项目任务列表移除「所属模块」列；空值占位符统一为「—」；「指派人」列默认宽度收窄，最小宽度 60px。",
-  "sha256": "572b3aa192d8a1459524ff941c5e54f662ea2d8294d60058662d72378218774b",
-  "size": 900007
+  "version": "0.2.48",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.48.zip",
+  "notes": "修复项目视图迭代需求列表修改「阶段」后指派人被清空的问题，修改阶段会保留原指派人；修复需求列表优先级偶发加载不出来的问题，旧聚合缓存会自动重建。",
+  "sha256": "84e441962bb5ce3a50873f88bc2894974b0e779006cecf5839e02d76847ff70f",
+  "size": 898373
 }

@@ -1474,7 +1474,13 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
           const perExec = client.taskCache.get(perExecPrefix + executionId);
           if (perExec && Array.isArray(perExec.value) && perExec.value.length) {
             // 旧版 teamBugs 缓存里的 BUG 行没有 type/resolution；没有这些字段就重新取。
-            const valid = type !== 'bug' || perExec.value.every((row) => row && row.type === 'bug' && Object.prototype.hasOwnProperty.call(row, 'resolution'));
+            // 旧版团队需求缓存里的行没有 priority；没有这个字段也重新取。
+            const valid =
+              type === 'bug'
+                ? perExec.value.every((row) => row && row.type === 'bug' && Object.prototype.hasOwnProperty.call(row, 'resolution'))
+                : type === 'story'
+                  ? perExec.value.every((row) => row && Object.prototype.hasOwnProperty.call(row, 'priority'))
+                  : true;
             if (valid) return perExec.value;
           }
         }
@@ -1493,6 +1499,9 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
         if (!hit.length) return null;
         if (type === 'bug') {
           return hit.every((row) => row && row.type === 'bug' && Object.prototype.hasOwnProperty.call(row, 'resolution')) ? hit : null;
+        }
+        if (type === 'story') {
+          return hit.every((row) => row && Object.prototype.hasOwnProperty.call(row, 'priority')) ? hit : null;
         }
         return hit;
       };
