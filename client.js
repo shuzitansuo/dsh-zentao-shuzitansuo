@@ -2434,6 +2434,10 @@ window.__ModuleLoader__.load({
       const [boardOpen, setBoardOpen] = useState({});
       const [boardStatus, setBoardStatus] = useState('doing');
       const [boardQuery, setBoardQuery] = useState('');
+      const [boardType, setBoardType] = useState('all');
+      const [boardOwner, setBoardOwner] = useState('all');
+      const [boardStartFrom, setBoardStartFrom] = useState('');
+      const [boardStartTo, setBoardStartTo] = useState('');
       const [projectStats, setProjectStats] = useState({ items: [], loading: false, loaded: false, error: '' });
       const projectStatsSeqRef = useRef(0);
       const [memberBoard, setMemberBoard] = useState({ data: null, loading: false, error: '', loaded: false });
@@ -16326,7 +16330,7 @@ window.__ModuleLoader__.load({
         const sortedProjects = (type) => {
           const origin = new Map(projects.map((project, index) => [String(project.id), index]));
           return projects
-            .filter((project) => typeOfProject(project) === type)
+            .filter((project) => !type || typeOfProject(project) === type)
             .slice()
             .sort((a, b) => {
               const active = Number(b.status === 'doing') - Number(a.status === 'doing');
@@ -16343,23 +16347,35 @@ window.__ModuleLoader__.load({
         const query = boardQuery.trim().toLowerCase();
         const matchesQuery = (project) =>
           !query || String(project.name || '').toLowerCase().includes(query);
-        const matchedProjects = projects.filter(matchesQuery);
-        const projectTypeGroups = sortedProjects('project');
-        const productTypeGroups = sortedProjects('product');
-        const typeGroups = [
-          {
-            key: 'project',
-            title: '项目型项目',
-            items: projectTypeGroups.filter((project) => statusKey(project.status) === boardStatus && matchesQuery(project)),
-            total: projectTypeGroups.length,
-          },
-          {
-            key: 'product',
-            title: '产品型项目',
-            items: productTypeGroups.filter((project) => statusKey(project.status) === boardStatus && matchesQuery(project)),
-            total: productTypeGroups.length,
-          },
+        const matchesType = (project) => boardType === 'all' || typeOfProject(project) === boardType;
+        const ownerKey = (project) => String(project.pmAccount || project.pm || '');
+        const matchesOwner = (project) => boardOwner === 'all' || ownerKey(project) === boardOwner;
+        const matchesStartDate = (project) => {
+          if (!boardStartFrom && !boardStartTo) return true;
+          const begin = String(project.begin || '').slice(0, 10);
+          if (!begin) return false;
+          if (boardStartFrom && begin < boardStartFrom) return false;
+          if (boardStartTo && begin > boardStartTo) return false;
+          return true;
+        };
+        const matchesBoardFilter = (project) =>
+          matchesQuery(project) && matchesType(project) && matchesOwner(project) && matchesStartDate(project);
+        const matchedProjects = projects.filter(matchesBoardFilter);
+        const visibleProjects = sortedProjects().filter(
+          (project) => statusKey(project.status) === boardStatus && matchesBoardFilter(project),
+        );
+        const ownerOptionsMap = new Map();
+        projects.forEach((project) => {
+          const key = ownerKey(project);
+          if (!ownerOptionsMap.has(key)) ownerOptionsMap.set(key, project.pm || '未指定');
+        });
+        const ownerOptions = Array.from(ownerOptionsMap.entries());
+        const boardTypeTabs = [
+          { key: 'all', label: '全部' },
+          { key: 'product', label: '产品型' },
+          { key: 'project', label: '项目型' },
         ];
+        const selectedTypeLabel = (boardTypeTabs.find((tab) => tab.key === boardType) || boardTypeTabs[0]).label;
         const selectedStatusLabel =
           (statusTabs.find((tab) => tab.key === boardStatus) || statusTabs[0]).label;
         const doingIterations = allIterations.filter((it) => statusKey(it.status) === 'doing');
@@ -16387,21 +16403,9 @@ window.__ModuleLoader__.load({
           loadProjectStats(true);
         };
         const kpiCard = (title, active, total, accent, unit) => {
-          const percent = total > 0 ? Math.round((active / total) * 100) : 0;
           return h(
             'div',
             { className: 'zt-board-kpi', style: { '--zt-board-accent': accent } },
-            h(
-              'div',
-              {
-                className: 'zt-board-ring',
-                style: {
-                  background:
-                    'conic-gradient(var(--zt-board-accent) ' + percent + '%, var(--zt-board-track) ' + percent + '%)',
-                },
-              },
-              h('span', null, percent + '%'),
-            ),
             h(
               'div',
               { className: 'zt-board-kpi-body' },
@@ -16448,6 +16452,7 @@ window.__ModuleLoader__.load({
           const currentName = current.length
             ? current[0].name + (current.length > 1 ? ' 等 ' + current.length + ' 个' : '')
             : '暂无进行中迭代';
+          const currentDelayed = current.some((it) => it.delayed);
           const docs =
             Array.isArray(project.links) && project.links.length
               ? project.links
@@ -16498,7 +16503,12 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 { className: 'zt-board-card-top' },
-                h('span', { className: 'zt-board-card-name', title: project.name }, project.name || '未命名项目'),
+                h(
+                  'div',
+                  { className: 'zt-board-card-title' },
+                  h('span', { className: 'zt-board-card-name', title: project.name }, project.name || '未命名项目'),
+                  project.delayed ? h('span', { className: 'zt-board-delay-tag' }, '延期') : null,
+                ),
                 statusDot(project.status, project.statusText),
               ),
               h(
@@ -16580,6 +16590,7 @@ window.__ModuleLoader__.load({
                   { className: 'zt-board-expand-summary' },
                   h('span', { className: 'zt-board-expand-label' }, current.length ? '当前迭代' : '迭代状态'),
                   h('span', { className: 'zt-board-expand-current', title: currentName }, currentName),
+                  currentDelayed ? h('span', { className: 'zt-board-expand-delay' }, '延期') : null,
                   h('span', { className: 'zt-board-expand-count' }, '（共 ' + iterations.length + ' 个迭代）'),
                 ),
                 h(
@@ -16678,6 +16689,91 @@ window.__ModuleLoader__.load({
           children.push(
             h(
               'div',
+              { className: 'zt-board-filters' },
+              h(
+                'div',
+                { className: 'zt-board-filter-group' },
+                h('span', { className: 'zt-board-filter-label' }, '项目类型'),
+                h(
+                  'div',
+                  { className: 'zt-board-type-tabs', role: 'tablist', 'aria-label': '项目类型' },
+                  boardTypeTabs.map((tab) => {
+                    const active = boardType === tab.key;
+                    return h(
+                      'button',
+                      {
+                        key: tab.key,
+                        type: 'button',
+                        role: 'tab',
+                        'aria-selected': active ? 'true' : 'false',
+                        className: 'zt-board-type-tab' + (active ? ' zt-board-type-tab-active' : ''),
+                        onClick: () => setBoardType(tab.key),
+                      },
+                      tab.label,
+                    );
+                  }),
+                ),
+              ),
+              h(
+                'label',
+                { className: 'zt-board-filter-group' },
+                h('span', { className: 'zt-board-filter-label' }, '负责人'),
+                h(
+                  'select',
+                  {
+                    className: 'zt-board-owner-filter',
+                    value: boardOwner,
+                    'aria-label': '按负责人筛选',
+                    onChange: (event) => setBoardOwner(event.target.value),
+                  },
+                  h('option', { value: 'all' }, '全部负责人'),
+                  ownerOptions.map(([key, label]) => h('option', { key, value: key }, label)),
+                ),
+              ),
+              h(
+                'div',
+                { className: 'zt-board-filter-group zt-board-date-filter-group' },
+                h('span', { className: 'zt-board-filter-label' }, '开始日期'),
+                h('input', {
+                  type: 'date',
+                  className: 'zt-board-date-filter',
+                  value: boardStartFrom,
+                  max: boardStartTo || undefined,
+                  'aria-label': '项目开始日期从',
+                  title: '项目开始日期从',
+                  onChange: (event) => setBoardStartFrom(event.target.value),
+                }),
+                h('span', { className: 'zt-board-filter-label' }, '至'),
+                h('input', {
+                  type: 'date',
+                  className: 'zt-board-date-filter',
+                  value: boardStartTo,
+                  min: boardStartFrom || undefined,
+                  'aria-label': '项目开始日期到',
+                  title: '项目开始日期到',
+                  onChange: (event) => setBoardStartTo(event.target.value),
+                }),
+                boardStartFrom || boardStartTo
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'zt-board-filter-clear',
+                        title: '清空开始日期',
+                        onClick: () => {
+                          setBoardStartFrom('');
+                          setBoardStartTo('');
+                        },
+                      },
+                      '清空',
+                    )
+                  : null,
+              ),
+            ),
+          );
+          children.push(
+            h(
+              'div',
               { className: 'zt-board-kpis' },
               kpiCard(
                 '项目型项目',
@@ -16772,36 +16868,43 @@ window.__ModuleLoader__.load({
               ),
             ),
           );
-          typeGroups.forEach((group) => {
-            children.push(
+          const boardSectionTitle = boardType === 'all' ? '项目' : selectedTypeLabel + '项目';
+          const boardSectionDot =
+            'zt-board-section-dot' + (boardType === 'product' ? ' zt-board-section-dot-product' : '');
+          children.push(
+            h(
+              'section',
+              { className: 'zt-board-section' },
               h(
-                'section',
-                { key: group.key, className: 'zt-board-section' },
+                'div',
+                { className: 'zt-board-section-head' },
                 h(
                   'div',
-                  { className: 'zt-board-section-head' },
-                  h(
-                    'div',
-                    { className: 'zt-board-section-title' },
-                    h('span', { className: 'zt-board-section-dot zt-board-section-dot-' + group.key }),
-                    group.title,
-                  ),
-                  h(
-                    'span',
-                    { className: 'zt-board-section-count' },
-                    selectedStatusLabel + ' ' + group.items.length + ' / 共 ' + group.total,
-                  ),
+                  { className: 'zt-board-section-title' },
+                  h('span', { className: boardSectionDot }),
+                  boardSectionTitle,
                 ),
-                group.items.length
-                  ? h(
-                      'div',
-                      { className: 'zt-board-grid' },
-                      group.items.map((project) => renderProjectCard(project, group.key)),
-                    )
-                  : h('div', { className: 'zt-board-section-empty' }, query ? '暂无匹配项目' : '暂无项目'),
+                h(
+                  'span',
+                  { className: 'zt-board-section-count' },
+                  selectedStatusLabel + ' ' + visibleProjects.length + ' / 共 ' + matchedProjects.length,
+                ),
               ),
-            );
-          });
+              visibleProjects.length
+                ? h(
+                    'div',
+                    { className: 'zt-board-grid' },
+                    visibleProjects.map((project) => renderProjectCard(project, typeOfProject(project))),
+                  )
+                : h(
+                    'div',
+                    { className: 'zt-board-section-empty' },
+                    query || boardOwner !== 'all' || boardType !== 'all' || boardStartFrom || boardStartTo
+                      ? '暂无匹配项目'
+                      : '暂无项目',
+                  ),
+            ),
+          );
         }
         return h('div', { className: 'zt-board' }, h('div', { className: 'zt-board-inner' }, ...children));
       };
@@ -22630,10 +22733,21 @@ body[data-ds-dark-theme] .zt-main-board{background:var(--td-bg-color-page);--zt-
 .zt-board-title{margin:0;font-size:20px;line-height:28px;font-weight:600;color:var(--td-text-color-primary)}
 .zt-board-sub{margin-top:4px;font-size:12px;line-height:18px;color:var(--td-text-color-placeholder)}
 .zt-board-error{padding:10px 12px;border-radius:8px;background:var(--td-error-color-light);color:var(--td-error-color);font-size:12px;line-height:18px}
+.zt-board-filters{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.zt-board-filter-group{display:flex;align-items:center;gap:8px;min-width:0}
+.zt-board-filter-label{font-size:12px;line-height:18px;color:var(--td-text-color-secondary);white-space:nowrap}
+.zt-board-type-tabs{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:8px;background:var(--td-bg-color-secondarycontainer)}
+.zt-board-type-tab{height:28px;padding:0 12px;border:0;border-radius:6px;background:transparent;color:var(--td-text-color-secondary);font:inherit;font-size:12px;line-height:18px;white-space:nowrap;cursor:pointer}
+.zt-board-type-tab:hover{color:var(--td-text-color-primary)}
+.zt-board-type-tab-active{background:var(--td-bg-color-container);color:var(--td-brand-color);font-weight:500;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.zt-board-owner-filter{height:32px;min-width:140px;max-width:100%;box-sizing:border-box;padding:0 8px;border:1px solid var(--td-component-border);border-radius:8px;background:var(--td-bg-color-container);color:var(--td-text-color-primary);font:inherit;font-size:12px;line-height:20px;cursor:pointer;outline:none}
+.zt-board-owner-filter:focus{border-color:var(--td-brand-color);box-shadow:0 0 0 2px var(--td-brand-color-light)}
+.zt-board-date-filter{height:32px;box-sizing:border-box;padding:0 8px;border:1px solid var(--td-component-border);border-radius:8px;background:var(--td-bg-color-container);color:var(--td-text-color-primary);font:inherit;font-size:12px;line-height:20px;outline:none}
+.zt-board-date-filter:focus{border-color:var(--td-brand-color);box-shadow:0 0 0 2px var(--td-brand-color-light)}
+.zt-board-filter-clear{height:28px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--td-brand-color);font:inherit;font-size:12px;line-height:18px;cursor:pointer}
+.zt-board-filter-clear:hover{background:var(--td-brand-color-light)}
 .zt-board-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
 .zt-board-kpi{display:flex;align-items:center;gap:14px;min-width:0;padding:16px;border:1px solid var(--td-component-stroke);border-radius:12px;background:var(--td-bg-color-container)}
-.zt-board-ring{display:flex;align-items:center;justify-content:center;width:64px;height:64px;flex:0 0 64px;border-radius:50%}
-.zt-board-ring>span{display:flex;align-items:center;justify-content:center;width:48px;height:48px;border-radius:50%;background:var(--td-bg-color-container);color:var(--td-text-color-secondary);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
 .zt-board-kpi-body{min-width:0}
 .zt-board-kpi-label{font-size:12px;line-height:18px;color:var(--td-text-color-secondary)}
 .zt-board-kpi-value{margin-top:2px;font-size:12px;line-height:26px;color:var(--td-text-color-secondary);white-space:nowrap}
@@ -22674,7 +22788,9 @@ body[data-ds-dark-theme] .zt-main-board{background:var(--td-bg-color-page);--zt-
 .zt-board-card-columns{display:flex;align-items:stretch;flex-wrap:nowrap;gap:12px;min-width:0}
 .zt-board-card-main{flex:1 1 0;min-width:0}
 .zt-board-card-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;min-width:0;padding-bottom:8px;border-bottom:1px solid var(--td-component-stroke);margin-bottom:2px}
+.zt-board-card-title{display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto}
 .zt-board-card-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px;line-height:22px;font-weight:600;color:var(--td-text-color-primary)}
+.zt-board-delay-tag{display:inline-flex;align-items:center;height:20px;flex:0 0 auto;padding:0 6px;border-radius:4px;background:var(--td-error-color-light);color:var(--td-error-color);font-size:11px;line-height:20px;font-weight:500;white-space:nowrap}
 .zt-board-card-meta{display:flex;align-items:center;gap:6px;margin-top:8px;overflow:hidden;font-size:13px;line-height:19px;color:var(--td-text-color-secondary);white-space:nowrap}
 .zt-board-card-meta b{color:var(--td-text-color-primary);font-weight:500}
 .zt-board-overview{display:flex;align-items:center;gap:12px;min-width:0;margin-top:12px;padding:0;border:0;border-radius:0;background:transparent}
@@ -22705,6 +22821,7 @@ body[data-ds-dark-theme] .zt-main-board{background:var(--td-bg-color-page);--zt-
 .zt-board-expand-summary{display:flex;align-items:center;gap:4px;min-width:0;flex:1 1 auto}
 .zt-board-expand-label{flex:0 0 auto;color:var(--td-text-color-placeholder)}
 .zt-board-expand-current{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--td-text-color-primary);font-size:13px;line-height:19px;font-weight:500}
+.zt-board-expand-delay{display:inline-flex;align-items:center;height:18px;flex:0 0 auto;padding:0 6px;border-radius:4px;background:var(--td-error-color-light);color:var(--td-error-color);font-size:11px;line-height:18px;font-weight:500;white-space:nowrap}
 .zt-board-expand-count{flex:0 0 auto;color:var(--td-text-color-placeholder)}
 .zt-board-expand-action{display:inline-flex;align-items:center;gap:2px;flex:0 0 auto;color:var(--td-brand-color)}
 .zt-board-iters{display:flex;flex-direction:column;gap:4px;padding:8px;border-top:1px solid var(--td-component-stroke);background:var(--td-bg-color-secondarycontainer)}

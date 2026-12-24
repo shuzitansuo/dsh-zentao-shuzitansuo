@@ -1,7 +1,7 @@
 {
-  "version": "0.2.52",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.52.zip",
-  "notes": "BI 项目卡片新增禅道总进度/需求/任务/Bug 总览，项目描述链接固定在右侧展示；脱敏内置成员评级示例。",
-  "sha256": "21dbdcb5b58d049a7fe4b85594504cc8dda23e44a8428abb0a55e3813861f974",
-  "size": 928157
+  "version": "0.2.53",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.53.zip",
+  "notes": "BI 看板支持项目类型、负责人和开始日期筛选并合并项目列表；项目和迭代新增延期标签，顶部统计卡片移除圆环。",
+  "sha256": "ee156a24031a5978cd819f286a52af1bfb2a9c6a06f9d696d5aebd3681dc1438",
+  "size": 931703
 }
