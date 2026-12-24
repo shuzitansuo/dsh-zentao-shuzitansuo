@@ -455,6 +455,8 @@ window.__ModuleLoader__.load({
     const DEFAULT_VIEW_KEY = 'dsh-zentao-default-view-v1';
     const DEFAULT_VIEW_OPTIONS = [
       { value: 'dashboard', label: '仪表盘' },
+      { value: 'board', label: 'BI' },
+      { value: 'members', label: '成员' },
       { value: 'calendar', label: '日历' },
       { value: 'list', label: '项目' },
       { value: 'team', label: '任务' },
@@ -467,9 +469,11 @@ window.__ModuleLoader__.load({
     // user-defined order; kept in localStorage so reloads and next launches
     // retain it.
     const NAV_ORDER_KEY = 'dsh-zentao-nav-order-v1';
-    const NAV_ORDER_DEFAULT = ['dashboard', 'calendar', 'list', 'iterations', 'team', 'stories', 'bugs'];
+    const NAV_ORDER_DEFAULT = ['dashboard', 'board', 'members', 'calendar', 'list', 'iterations', 'team', 'stories', 'bugs'];
     const NAV_ITEM_DEFS = {
       dashboard: { label: '仪表盘' },
+      board: { label: 'BI', glyph: 'folder-open' },
+      members: { label: '成员', glyph: 'users' },
       calendar: { label: '日历', glyph: 'calendar' },
       list: { label: '项目', glyph: 'folder' },
       iterations: { label: '迭代', glyph: 'clock' },
@@ -491,6 +495,18 @@ window.__ModuleLoader__.load({
               next.push(key);
             }
           });
+          // 旧版本没有「项目看板」时，默认把它放在仪表盘下方，不追加到菜单末尾。
+          if (!seen.has('board')) {
+            const dashboardIndex = next.indexOf('dashboard');
+            next.splice(dashboardIndex >= 0 ? dashboardIndex + 1 : 0, 0, 'board');
+            seen.add('board');
+          }
+          if (!seen.has('members')) {
+            const boardIndex = next.indexOf('board');
+            const dashboardIndex = next.indexOf('dashboard');
+            next.splice(boardIndex >= 0 ? boardIndex + 1 : dashboardIndex >= 0 ? dashboardIndex + 1 : 0, 0, 'members');
+            seen.add('members');
+          }
           NAV_ORDER_DEFAULT.forEach((key) => {
             if (!seen.has(key)) next.push(key);
           });
@@ -1635,6 +1651,7 @@ window.__ModuleLoader__.load({
         file: ['M14 2V8H20M14 2H15L20 7V8M14 2H4V22H20V8'],
         bug: ['M7 13H4M7 13V16C7 18.7614 9.23858 21 12 21C14.7614 21 17 18.7614 17 16V13M7 13V9H17V13M20 13H17M12 9V20M6.55 16.45L4 19V21M17.45 16.45L20 19V21M6.65 9.65L4 7V5M17.35 9.65L20 7V5M8 6C8 3.79086 9.79086 2 12 2C14.2091 2 16 3.79086 16 6H8Z'],
         'view-list': ['M3 5H21M3 12H21M3 19H21'],
+        users: ['M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2', 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z', 'M22 21v-2a4 4 0 0 0-3-3.87', 'M16 3.13a4 4 0 0 1 0 7.75'],
         calendar: ['M8 2.5V6.5', 'M16 2.5V6.5', 'M4.5 6.5H19.5V20.5H4.5Z', 'M4.5 10.5H19.5'],
         history: ['M2.552 13C3.0517 17.7767 7.09104 21.5 12 21.5C17.2467 21.5 21.5 17.2467 21.5 12C21.5 6.7533 17.2467 2.5 12 2.5C10.3719 2.5 8.8394 2.90957 7.5 3.63131C5.69871 4.60193 4.24661 6.13714 3.38065 8M12 7V12L14.5 14.5M2.5 3.5V8.5H7.5'],
         archive: ['M20 6.5L4 6.5M18 3L6 3M22 10V21L2 21L2 10L22 10Z'],
@@ -2414,6 +2431,14 @@ window.__ModuleLoader__.load({
       const [reqBulkBusy, setReqBulkBusy] = useState(false);
       const [reqCell, setReqCell] = useState(null);
       const [teamIterations, setTeamIterations] = useState(() => readSnapshotState('dsh-zentao-team-iterations-v1', { iterations: [], loaded: false }));
+      const [boardOpen, setBoardOpen] = useState({});
+      const [boardStatus, setBoardStatus] = useState('doing');
+      const [memberBoard, setMemberBoard] = useState({ data: null, loading: false, error: '', loaded: false });
+      const [memberBoardSelected, setMemberBoardSelected] = useState('');
+      const [memberBoardQuery, setMemberBoardQuery] = useState('');
+      const [memberBoardCollapsed, setMemberBoardCollapsed] = useState({});
+      const [memberDetail, setMemberDetail] = useState(null);
+      const memberBoardSeqRef = useRef(0);
       const [iterFilters, setIterFilters] = useState(() => {
         const raw = sessionObject(savedIterationsView.filters);
         return {
@@ -2729,6 +2754,7 @@ window.__ModuleLoader__.load({
         }
         return { loading: false, error: '', data: null };
       });
+      const isTopUser = teamBrief.data && teamBrief.data.isTop === true;
       const [workloadView, setWorkloadView] = useState(() => {
         try {
           return localStorage.getItem('dsh-zentao-workload-view') === 'table' ? 'table' : 'chart';
@@ -3462,6 +3488,7 @@ window.__ModuleLoader__.load({
       // 双击任务卡片改名：{ id, value, saving }
       const [dayTitleEdit, setDayTitleEdit] = useState(null);
       const [calendarTaskMenu, setCalendarTaskMenu] = useState(null);
+      const [taskRowMenu, setTaskRowMenu] = useState(null);
       const [taskDeleteConfirm, setTaskDeleteConfirm] = useState(null);
       const [statusMenu, setStatusMenu] = useState(null);
       const [actionError, setActionError] = useState('');
@@ -4314,6 +4341,12 @@ window.__ModuleLoader__.load({
         }
       }, []);
 
+      // 刚在本进程删除的任务不要被稍晚返回的刷新请求带回来。
+      const filterDeletedTaskRows = (type, rows) => {
+        if (type !== 'task' || !Array.isArray(rows) || !deletedTaskIdsRef.current.size) return rows;
+        return rows.filter((row) => !(row && deletedTaskIdsRef.current.has(String(row.id))));
+      };
+
       // 只先拉「当前 tab」那一种，其余四种在后台补齐：
       // 22.x 单个接口 0.2–1s，原来一次并发 5 个再等全部完成，首屏自然慢。
       const loadItems = useCallback(async (executionId, fresh = false, focusType = '') => {
@@ -4342,7 +4375,7 @@ window.__ModuleLoader__.load({
           if (focus) {
             const first = await fetchType(focus);
             if (!isCurrent()) return;
-            const focusRows = (first && first.items) || [];
+            const focusRows = filterDeletedTaskRows(focus, (first && first.items) || []);
             setItems((prev) => Object.assign({}, prev, { [focus]: focusRows }));
             setLoading(false);
             const rest = types.filter((type) => type !== focus);
@@ -4352,7 +4385,7 @@ window.__ModuleLoader__.load({
                 const patch = {};
                 rest.forEach((type, index) => {
                   const rows = results[index] && results[index].items;
-                  if (Array.isArray(rows)) patch[type] = rows;
+                  if (Array.isArray(rows)) patch[type] = filterDeletedTaskRows(type, rows);
                 });
                 if (Object.keys(patch).length) setItems((prev) => Object.assign({}, prev, patch));
               })
@@ -4363,7 +4396,7 @@ window.__ModuleLoader__.load({
           if (!isCurrent()) return;
           const next = { story: [], bug: [], task: [], testtask: [], report: [] };
           types.forEach((type, index) => {
-            next[type] = (res[index] && res[index].items) || [];
+            next[type] = filterDeletedTaskRows(type, (res[index] && res[index].items) || []);
           });
           setItems(next);
         } catch (error) {
@@ -5236,7 +5269,8 @@ window.__ModuleLoader__.load({
         });
         const loadOptions = () => {
           if (kind === 'assignee') {
-            return api('/zentao/api/task-assign-options?id=' + task.id).then((data) => {
+            const taskExecutionHint = Number(task.executionId || task.execution) || 0;
+            return api('/zentao/api/task-assign-options?id=' + task.id + (taskExecutionHint ? '&executionId=' + taskExecutionHint : '')).then((data) => {
               if (!data || !data.ok) throw new Error((data && data.error) || '读取可选指派人失败');
               const users = Array.isArray(data.users) ? data.users : [];
               return {
@@ -5303,6 +5337,22 @@ window.__ModuleLoader__.load({
         });
       };
 
+      const openTaskRowMenu = (event, item) => {
+        if (!item || item.type !== 'task') return;
+        event.preventDefault();
+        event.stopPropagation();
+        setCellEditor(null);
+        setCalendarTaskMenu(null);
+        setCalendarStatusMenu(null);
+        setListMenu(null);
+        setTreeMenu(null);
+        setTaskRowMenu({
+          task: item,
+          x: Math.min(Math.max(8, event.clientX), Math.max(8, window.innerWidth - 230)),
+          y: Math.min(Math.max(8, event.clientY), Math.max(8, window.innerHeight - 130)),
+        });
+      };
+
       const openCalendarTaskAction = (action, event) => {
         const menu = calendarTaskMenu;
         if (!menu) return;
@@ -5353,15 +5403,30 @@ window.__ModuleLoader__.load({
           setTaskDeleteConfirm(null);
           deletedTaskIdsRef.current.add(String(pending.task.id));
           setActionError('已删除任务「' + (pending.task.title || '') + '」');
+          setItems((prev) => {
+            if (!prev || !Array.isArray(prev.task)) return prev;
+            return Object.assign({}, prev, {
+              task: prev.task.filter((item) => String(item.id) !== String(pending.task.id)),
+            });
+          });
           setMyTasks((prev) =>
             prev ? Object.assign({}, prev, { tasks: (prev.tasks || []).filter((item) => String(item.id) !== String(pending.task.id)) }) : prev,
           );
           if (dayTaskId && String(dayTaskId) === String(pending.task.id)) setDayTaskId(null);
-          await loadMyTasks(true);
+          // 删除已经成功，弹窗必须先关闭；后续刷新失败只提示列表错误，不能把删掉的确认框又弹回来。
+          const refreshes = [Promise.resolve(loadMyTasks(true)).catch(() => null)];
+          if (view === 'list' && selection.executionId) {
+            refreshes.push(Promise.resolve(loadItems(selection.executionId, true, tab)).catch(() => null));
+          }
           if (view === 'team') {
             teamFreshAtRef.current = 0;
-            await loadTeamTasks(true, { tab: teamTab, filters: teamFilters, sort: teamSort, page: teamPage, pageSize: teamPageSize });
+            refreshes.push(
+              Promise.resolve(
+                loadTeamTasks(true, { tab: teamTab, filters: teamFilters, sort: teamSort, page: teamPage, pageSize: teamPageSize }),
+              ).catch(() => null),
+            );
           }
+          refreshes.forEach((request) => request.catch(() => null));
         } catch (error) {
           const raw = error && error.message ? error.message : '任务删除失败';
           const message = /abort/i.test(raw)
@@ -6253,11 +6318,12 @@ window.__ModuleLoader__.load({
           if (taskModal.dayView && taskModal.startTime !== null && created.id) {
             setCalendarDayTimes((prev) => Object.assign({}, prev, { [String(created.id)]: taskModal.startTime }));
           }
+          let newRow = null;
           if (created.id) {
             const assignee = (taskModal.users || []).find(
               (user) => String(user.value || user.account || '') === String(taskModal.assignedTo || ''),
             );
-            const newRow = {
+            newRow = {
               id: created.id,
               type: 'task',
               title,
@@ -6288,15 +6354,24 @@ window.__ModuleLoader__.load({
               });
             }
           }
+          const sameIteration = Number(selection.executionId) > 0 && Number(selection.executionId) === Number(iteration.id);
+          // 先本地插入新任务，弹窗关闭时列表里就能看到，不用等接口刷新回来。
+          if (newRow && sameIteration) {
+            setItems((prev) => {
+              const rows = (prev.task || []).filter((item) => String(item.id) !== String(newRow.id));
+              return Object.assign({}, prev, { task: [newRow].concat(rows) });
+            });
+          }
           setTaskModal(null);
           setActionError('已创建任务「' + title + '」');
           if (assignedToMe) loadMyTasks(true);
-          // 团队视图/详情面板的重算放到 2.5 秒后，避免刚提交完就和后台刷新抢带宽（禅道单请求 1–3 秒）
+          // 只先刷新当前任务列表，focus=task 会先返回任务数据，其余 4 类在后台补；
+          // 仪表盘/团队视图延后一点刷新，避免和列表刷新抢禅道带宽。
+          if (sameIteration) loadItems(selection.executionId, true, 'task');
           setTimeout(() => {
             loadDashboard(false);
             if (view === 'team') loadTeamTasks(false);
-            if (selection.executionId === iteration.id) loadItems(selection.executionId, false);
-          }, 2500);
+          }, 800);
         } catch (error) {
           const raw = error && error.message ? error.message : String(error);
           const message = /abort/i.test(raw)
@@ -6762,6 +6837,43 @@ window.__ModuleLoader__.load({
         }, 400);
       };
 
+      const loadMemberBoard = useCallback(async (fresh = false) => {
+        const seq = ++memberBoardSeqRef.current;
+        setMemberBoard((prev) => Object.assign({}, prev, { loading: true, error: '' }));
+        try {
+          const res = await api('/zentao/api/member-board' + (fresh ? '?fresh=1' : ''));
+          if (seq !== memberBoardSeqRef.current) return;
+          if (!res || !res.ok) throw new Error((res && res.error) || '成员数据读取失败');
+          if (res.restricted) {
+            setMemberBoard({
+              data: { members: [], totals: {}, restricted: true },
+              loading: false,
+              error: '',
+              loaded: true,
+            });
+            return;
+          }
+          const members = Array.isArray(res.members) ? res.members : [];
+          setMemberBoard({
+            data: { members, totals: res.totals || {}, updatedAt: res.updatedAt || 0 },
+            loading: false,
+            error: '',
+            loaded: true,
+          });
+          setMemberBoardSelected((prev) => {
+            const valid = members.some((m) => m.key === prev || m.account === prev);
+            if (prev && valid) return prev;
+            const mine = members.find((m) => me.account && (m.account === me.account || m.key === 'account:' + String(me.account).toLowerCase()));
+            const pick = mine || members[0];
+            return pick ? pick.key || pick.account || pick.name : '';
+          });
+        } catch (error) {
+          if (seq === memberBoardSeqRef.current) {
+            setMemberBoard((prev) => Object.assign({}, prev, { loading: false, loaded: true, error: (error && error.message) || '成员数据加载失败' }));
+          }
+        }
+      }, [me.account]);
+
       const toggleTeamSelect = (id, checked) =>
         setTeamSelected((prev) => (checked ? (prev.includes(id) ? prev : prev.concat([id])) : prev.filter((value) => value !== id)));
       const toggleTeamPageSelect = (ids, checked) =>
@@ -6939,7 +7051,26 @@ window.__ModuleLoader__.load({
         if (view === 'stories' && !teamStories.loaded && !teamStories.loading && !teamStories.error) loadTeamStories(false);
         if (view === 'bugs' && !teamBugs.loaded && !teamBugs.loading && !teamBugs.error) loadTeamBugs(false);
         if (view === 'iterations' && !teamIterations.loaded && !teamIterations.loading && !teamIterations.error) loadTeamIterationsFast();
-      }, [view, teamTasks.loaded, teamTasks.loading, loadTeamTasks, teamStories.loaded, teamStories.loading, teamStories.error, loadTeamStories, teamIterations.loaded, teamIterations.loading, teamIterations.error, loadTeamIterations]);
+        if (view === 'board') {
+          if (!teamIterations.loaded && !teamIterations.loading && !teamIterations.error) loadTeamIterationsFast();
+          if (!teamStories.loaded && !teamStories.loading && !teamStories.error) loadTeamStories(false);
+          if (!teamBugs.loaded && !teamBugs.loading && !teamBugs.error) loadTeamBugs(false);
+        }
+        if (view === 'members' && isTopUser && !memberBoard.loading && !memberBoard.loaded) loadMemberBoard(false);
+      }, [view, isTopUser, teamTasks.loaded, teamTasks.loading, loadTeamTasks, teamStories.loaded, teamStories.loading, teamStories.error, loadTeamStories, teamBugs.loaded, teamBugs.loading, teamBugs.error, teamIterations.loaded, teamIterations.loading, teamIterations.error, loadTeamIterations, memberBoard.loading, memberBoard.loaded, loadMemberBoard]);
+      useEffect(() => {
+        if (view === 'members' && teamBrief.data && teamBrief.data.isTop !== true) {
+          setView('dashboard');
+        }
+      }, [view, teamBrief.data]);
+      useEffect(() => {
+        if (!memberDetail) return undefined;
+        const onKey = (event) => {
+          if (event.key === 'Escape') setMemberDetail(null);
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+      }, [memberDetail]);
 
       useEffect(() => {
         if (!teamBlankMenu) return undefined;
@@ -6965,6 +7096,7 @@ window.__ModuleLoader__.load({
       }, [reqCell]);
 
       const switchView = (next) => {
+        if (next === 'members' && !isTopUser) return;
         jumpReturnRef.current = '';
         setView(next);
         if (next === 'dashboard') {
@@ -6975,6 +7107,14 @@ window.__ModuleLoader__.load({
         if (next === 'calendar') loadMyTasks(false);
 
         if (next === 'iterations') loadTeamIterationsFast();
+        // 项目看板需要项目、迭代、需求和 BUG 四组数据，进页时并行同步。
+        if (next === 'board') {
+          loadTree();
+          loadTeamIterationsFast();
+          loadTeamStories(false);
+          loadTeamBugs(false);
+        }
+        if (next === 'members') loadMemberBoard(false);
         // 需求列表走服务端缓存（stale-while-revalidate），进视图先秒开，需要新数据用刷新按钮
         if (next === 'stories' && !teamStories.loaded) loadTeamStories(false);
         if (next === 'bugs') loadTeamBugs(true);
@@ -7623,6 +7763,35 @@ window.__ModuleLoader__.load({
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
       }, [listMenu]);
+
+      useEffect(() => {
+        if (!taskRowMenu) return undefined;
+        const onKey = (event) => {
+          if (event.key === 'Escape') setTaskRowMenu(null);
+        };
+        const close = () => setTaskRowMenu(null);
+        window.addEventListener('keydown', onKey);
+        window.addEventListener('scroll', close, true);
+        window.addEventListener('resize', close);
+        return () => {
+          window.removeEventListener('keydown', onKey);
+          window.removeEventListener('scroll', close, true);
+          window.removeEventListener('resize', close);
+        };
+      }, [taskRowMenu]);
+
+      useEffect(() => {
+        setTaskRowMenu(null);
+      }, [view, tab, selection.executionId]);
+
+      useEffect(() => {
+        if (!taskDeleteConfirm) return undefined;
+        const onKey = (event) => {
+          if (event.key === 'Escape' && !taskDeleteConfirm.busy) setTaskDeleteConfirm(null);
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+      }, [taskDeleteConfirm]);
 
       useEffect(() => {
         if (!assignToast) return undefined;
@@ -8654,7 +8823,8 @@ window.__ModuleLoader__.load({
           return;
         }
         if (item.type === 'task' && field === 'assignee') {
-          api('/zentao/api/task-assign-options?id=' + item.id)
+          const taskExecutionId = Number(item.executionId || (selection && selection.executionId)) || 0;
+          api('/zentao/api/task-assign-options?id=' + item.id + (taskExecutionId ? '&executionId=' + taskExecutionId : ''))
             .then((data) => {
               if (!data || !data.ok) throw new Error((data && data.error) || '读取可指派成员失败');
               const users = data.users || [];
@@ -8846,6 +9016,31 @@ window.__ModuleLoader__.load({
               }),
             );
           }
+          const fastTaskAssignee = editor.field === 'assignee' && editor.item.type === 'task';
+          if (fastTaskAssignee) {
+            const nextAssigneeAccount = String(option.value || '');
+            const nextAssigneeLabel = String(option.label || nextAssigneeAccount || '未指派');
+            const patchAssigneeRow = (row) =>
+              String(row.id) === String(editor.item.id)
+                ? Object.assign({}, row, { assignedTo: nextAssigneeLabel, assignedToAccount: nextAssigneeAccount })
+                : row;
+            setItems((prev) => Object.assign({}, prev, { task: (prev.task || []).map(patchAssigneeRow) }));
+            setTeamTasks((prev) => Object.assign({}, prev, { rows: (prev.rows || []).map(patchAssigneeRow) }));
+            setMyTasks((prev) => (prev ? Object.assign({}, prev, { tasks: (prev.tasks || []).map(patchAssigneeRow) }) : prev));
+            if (selection.executionId) loadItems(selection.executionId, true, 'task').catch(() => {});
+            if (view === 'team') {
+              teamFreshAtRef.current = 0;
+              const tabKey = teamTab === 'closed' ? 'closed' : 'open';
+              loadTeamTasks(true, {
+                tab: tabKey,
+                filters: tabKey === 'closed' ? closedFilters : teamFilters,
+                sort: tabKey === 'closed' ? closedSort : teamSort,
+                page: tabKey === 'closed' ? closedPage : teamPage,
+                pageSize: tabKey === 'closed' ? closedPageSize : teamPageSize,
+                force: true,
+              }).catch(() => {});
+            }
+          }
           const fastTaskStatus = editor.field === 'status' && editor.item.type === 'task';
           if (fastTaskStatus) {
             // 任务状态先在本地生效，界面立刻变；整表刷新放到后台静默对齐。
@@ -8866,7 +9061,7 @@ window.__ModuleLoader__.load({
               teamFreshAtRef.current = 0;
               loadTeamTasks(true, { tab: 'open', filters: teamFilters, sort: teamSort, page: teamPage, pageSize: teamPageSize, force: true }).catch(() => {});
             }
-          } else {
+          } else if (!fastTaskAssignee) {
             if (selection.executionId) {
               if (view === 'bugs') {
                 // BUG 视图先刷新 BUG 聚合；项目列表在后台同步，别挡着当前列表。
@@ -8877,7 +9072,15 @@ window.__ModuleLoader__.load({
             }
             if (view === 'team') {
               teamFreshAtRef.current = 0;
-              await loadTeamTasks(true, { tab: 'open', filters: teamFilters, sort: teamSort, page: teamPage, pageSize: teamPageSize });
+              const tabKey = teamTab === 'closed' ? 'closed' : 'open';
+              await loadTeamTasks(true, {
+                tab: tabKey,
+                filters: tabKey === 'closed' ? closedFilters : teamFilters,
+                sort: tabKey === 'closed' ? closedSort : teamSort,
+                page: tabKey === 'closed' ? closedPage : teamPage,
+                pageSize: tabKey === 'closed' ? closedPageSize : teamPageSize,
+                force: true,
+              });
             }
           }
           if (view === 'bugs') {
@@ -8910,14 +9113,32 @@ window.__ModuleLoader__.load({
           });
           if (!result.ok) throw new Error(result.error || '截止日期修改失败');
           setCellEditor(null);
+          const deadline = value;
+          setMyTasks((prev) => {
+            if (!prev || !Array.isArray(prev.tasks)) return prev;
+            return Object.assign({}, prev, {
+              tasks: prev.tasks.map((item) => {
+                if (String(item.id) !== String(editor.item.id)) return item;
+                const patch = { deadline };
+                if (item.estStarted && item.estStarted > deadline) patch.estStarted = deadline;
+                return Object.assign({}, item, patch);
+              }),
+            });
+          });
+          setDayDetail((prev) => {
+            if (!prev || !prev.task || String(prev.task.id) !== String(editor.item.id)) return prev;
+            return Object.assign({}, prev, {
+              task: Object.assign({}, prev.task, { deadline }),
+            });
+          });
           if (selection.executionId) await loadItems(selection.executionId, true);
           if (view === 'team') {
             teamFreshAtRef.current = 0;
             await loadTeamTasks(true, { tab: 'open', filters: teamFilters, sort: teamSort, page: teamPage, pageSize: teamPageSize });
           }
-          // 已有数据就先复用（切视图不重算），只有没数据时才去取；后台由 SWR 补新。
           if (view === 'dashboard' || view === 'calendar') {
-            if (!myTasksRef.current.tasks.length) await loadMyTasks(false);
+            loadMyTasks(true).catch(() => {});
+            loadDashboard(true).catch(() => {});
           }
         } catch (error) {
           setCellEditor(null);
@@ -8993,6 +9214,26 @@ window.__ModuleLoader__.load({
           }
           return 0;
         });
+
+      // 项目视图左树按类型分成两组：上面项目型项目（hasProduct=0），下面产品型项目（hasProduct=1）。
+      const projectGroups = [
+        {
+          key: 'project',
+          title: '项目型项目',
+          items: visibleProjects.filter(({ project }) => Number(project.hasProduct) === 0),
+        },
+        {
+          key: 'product',
+          title: '产品型项目',
+          items: visibleProjects.filter(({ project }) => Number(project.hasProduct) !== 0),
+        },
+      ];
+      const projectTreeItems = [];
+      for (const group of projectGroups) {
+        if (!group.items.length) continue;
+        projectTreeItems.push({ group: group.key, title: group.title, count: group.items.length });
+        for (const item of group.items) projectTreeItems.push({ projectEntry: item });
+      }
 
       const nativeMode = chatMode === 'native';
       if (chatMode === null) {
@@ -12147,7 +12388,7 @@ window.__ModuleLoader__.load({
                 }
               },
             },
-            h('img', { className: 'zt-ai-face-img', src: assistantFaceUrl(face), alt: '数字探索小助理', draggable: false }),
+            h('img', { className: 'zt-ai-face-img', src: assistantFaceUrl(face), alt: '禅道小助理', draggable: false }),
           ),
         );
       };
@@ -15510,6 +15751,141 @@ window.__ModuleLoader__.load({
         );
       })();
 
+      const memberDetailDialog = (() => {
+        if (!memberDetail || view !== 'members') return null;
+        const data = memberBoard.data || { members: [] };
+        const members = Array.isArray(data.members) ? data.members : [];
+        const selected =
+          members.find((m) => m.key === memberBoardSelected || m.account === memberBoardSelected) ||
+          members.find((m) => me.account && m.account === me.account) ||
+          members[0] ||
+          null;
+        if (!selected) return null;
+        const configs = {
+          projects: { label: '参与项目', list: selected.projectList },
+          iterations: { label: '参与迭代', list: selected.iterationList },
+          stories: { label: '研发需求', list: selected.storyList },
+          bugs: { label: 'BUG', list: selected.bugList },
+          tasks: { label: '任务', list: selected.taskList },
+        };
+        const config = configs[memberDetail.kind];
+        if (!config) return null;
+        const list = Array.isArray(config.list) ? config.list : [];
+        const filter = memberDetail.filter || 'all';
+        const isClosed = (item) => !!item && item.status === 'closed';
+        const closedCount = list.filter(isClosed).length;
+        const filtered = list.filter((item) => {
+          if (filter === 'open') return !isClosed(item);
+          if (filter === 'closed') return isClosed(item);
+          return true;
+        });
+        const statusClass = (status) => ({ doing: 'doing', wait: 'wait', suspended: 'suspended', closed: 'closed' }[status] || 'other');
+        const statusTextFor = (item) => (item && (item.statusText || statusLabel(item.status))) || '';
+        const detailRow = (item) => {
+          const kind = memberDetail.kind;
+          const title = item.title || item.name || '未命名';
+          const meta = [];
+          if (kind === 'projects') {
+            if (item.pm) meta.push('负责人 ' + item.pm);
+            meta.push(Number(item.hasProduct) === 0 ? '项目型项目' : '产品型项目');
+          } else if (kind === 'iterations') {
+            if (item.projectName) meta.push(item.projectName);
+            if (item.begin || item.end) meta.push([item.begin, item.end].filter(Boolean).join(' ~ '));
+            if (item.delayed) meta.push('已延期');
+          } else {
+            if (item.executionLabel) meta.push(item.executionLabel);
+            else if (item.projectName) meta.push(item.projectName);
+            if (item.stageText) meta.push(item.stageText);
+            if (kind === 'tasks') {
+              if (item.assignedTo) meta.push('指派人 ' + item.assignedTo);
+              if (item.resolver) meta.push('解决人 ' + item.resolver);
+              if (item.deadline) meta.push('截止 ' + item.deadline);
+            } else if (kind === 'stories') {
+              if (item.assignedTo) meta.push('指派人 ' + item.assignedTo);
+            } else if (kind === 'bugs') {
+              if (item.assignedTo) meta.push('指派 ' + item.assignedTo);
+              if (item.resolver) meta.push('解决人 ' + item.resolver);
+              if (item.resolution) meta.push(item.resolution);
+            }
+            if (item.closedDate) meta.push('关闭 ' + item.closedDate);
+            if (item.resolvedDate && item.resolvedDate !== item.closedDate) meta.push('解决 ' + item.resolvedDate);
+          }
+          const titleNode = item.url
+            ? h('a', { className: 'zt-member-detail-title', href: baseUrl + item.url, target: '_blank', rel: 'noreferrer noopener', title }, title)
+            : h('span', { className: 'zt-member-detail-title', title }, title);
+          return h(
+            'div',
+            { key: (item.id || item.name || title) + ':' + String(statusTextFor(item)), className: 'zt-member-detail-item' },
+            h(
+              'div',
+              { className: 'zt-member-detail-top' },
+              item.id && (kind === 'tasks' || kind === 'stories' || kind === 'bugs')
+                ? h('span', { className: 'zt-member-detail-id' }, '#' + item.id)
+                : null,
+              titleNode,
+              statusTextFor(item)
+                ? h('span', { className: 'zt-member-detail-status zt-member-detail-status-' + statusClass(item.status) }, statusTextFor(item))
+                : null,
+            ),
+            meta.length ? h('div', { className: 'zt-member-detail-meta' }, ...meta.map((text, index) => h('span', { key: index }, text))) : null,
+          );
+        };
+        return h(
+          'div',
+          { className: 'zt-modal-dialog zt-member-detail-dialog', onClick: () => setMemberDetail(null) },
+          h(
+            'div',
+            {
+              className: 'zt-modal zt-member-detail-modal',
+              role: 'dialog',
+              'aria-modal': 'true',
+              'aria-label': config.label,
+              onClick: (event) => event.stopPropagation(),
+            },
+            h(
+              'div',
+              { className: 'zt-modal-head' },
+              h('span', { className: 'zt-modal-title' }, (selected.name || selected.account || '未命名成员') + ' · ' + config.label),
+              h(
+                'button',
+                { className: 'zt-modal-close', type: 'button', title: '关闭', 'aria-label': '关闭', onClick: () => setMemberDetail(null) },
+                h(GlyphIcon, { name: 'close', size: 16 }),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'zt-modal-body zt-member-detail-body' },
+              h(
+                'div',
+                { className: 'zt-member-detail-summary' },
+                h('span', null, '共 ' + list.length + ' 项'),
+                h('span', null, '已关闭 ' + closedCount),
+                h('span', null, '未关闭 ' + Math.max(0, list.length - closedCount)),
+              ),
+              h(
+                'div',
+                { className: 'zt-member-detail-filters' },
+                [['all', '全部'], ['open', '未关闭'], ['closed', '已关闭']].map((option) =>
+                  h(
+                    'button',
+                    {
+                      key: option[0],
+                      type: 'button',
+                      className: 'zt-member-detail-filter' + (filter === option[0] ? ' zt-member-detail-filter-active' : ''),
+                      onClick: () => setMemberDetail((prev) => (prev ? Object.assign({}, prev, { filter: option[0] }) : prev)),
+                    },
+                    option[1],
+                  ),
+                ),
+              ),
+              filtered.length
+                ? h('div', { className: 'zt-member-detail-list' }, ...filtered.map(detailRow))
+                : h('div', { className: 'zt-member-panel-empty' }, '暂无明细'),
+            ),
+          ),
+        );
+      })();
+
       const taskDeleteDialog = (() => {
         if (!taskDeleteConfirm) return null;
         return h(
@@ -15537,7 +15913,7 @@ window.__ModuleLoader__.load({
               { className: 'zt-modal-foot' },
               h(
                 'button',
-                { className: 'zt-btn zt-btn-ghost', type: 'button', disabled: taskDeleteConfirm.busy, onClick: () => setTaskDeleteConfirm(null) },
+                { className: 'zt-btn zt-btn-ghost', type: 'button', autoFocus: true, disabled: taskDeleteConfirm.busy, onClick: () => setTaskDeleteConfirm(null) },
                 '取消',
               ),
               h(
@@ -15841,6 +16217,1108 @@ window.__ModuleLoader__.load({
         const text = String(value || '').trim();
         if (!text) return '—';
         return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text.slice(5) : text;
+      };
+
+      const renderProjectBoard = () => {
+        const iterRows = (teamIterations.iterations || []).filter((it) => it && it.id !== undefined && it.id !== null);
+        const iterSeen = new Map();
+        iterRows.forEach((it) => {
+          if (!iterSeen.has(String(it.id))) iterSeen.set(String(it.id), it);
+        });
+        const rawIterations = Array.from(iterSeen.values());
+        const storyRows = teamStories.stories || [];
+        const bugRows = teamBugs.bugs || [];
+        const typeOfProject = (project) => (Number(project.hasProduct) === 0 ? 'project' : 'product');
+        const statusKey = (status) =>
+          ({ doing: 'doing', wait: 'wait', suspended: 'suspended', closed: 'closed' }[status] || 'other');
+        const statusLabel = (status, fallback) =>
+          fallback ||
+          ({ doing: '进行中', wait: '未开始', suspended: '已挂起', closed: '已关闭' }[status] || '未知');
+        const shortDate = (value) => String(value || '').slice(5, 10);
+        const dateRange = (it) => {
+          const begin = shortDate(it.begin);
+          const end = shortDate(it.end);
+          if (begin && end) return begin + ' ~ ' + end;
+          return begin || end || '';
+        };
+        const belongsTo = (row, project, idField) => {
+          const pid = row[idField];
+          if (pid !== undefined && pid !== null && pid !== '') return String(pid) === String(project.id);
+          return !!row.projectName && row.projectName === project.name;
+        };
+        const dedupe = (list) => {
+          const seen = new Map();
+          list.forEach((row) => {
+            if (row && !seen.has(String(row.id))) seen.set(String(row.id), row);
+          });
+          return Array.from(seen.values());
+        };
+        const iterationsOf = (project) =>
+          rawIterations.filter((it) => belongsTo(it, project, 'projectId'));
+        const allIterations = rawIterations.filter((it) =>
+          projects.some((project) => belongsTo(it, project, 'projectId')),
+        );
+        const storiesOf = (project) =>
+          dedupe(storyRows.filter((row) => belongsTo(row, project, 'projectId')));
+        const bugsOf = (project) =>
+          dedupe(bugRows.filter((row) => belongsTo(row, project, 'projectId')));
+        const statsById = new Map();
+        projects.forEach((project) => {
+          const stories = storiesOf(project);
+          const bugs = bugsOf(project);
+          statsById.set(String(project.id), {
+            storyTotal: stories.length,
+            storyClosed: stories.filter((s) => s.status === 'closed').length,
+            bugTotal: bugs.length,
+            bugClosed: bugs.filter((b) => b.status === 'closed').length,
+          });
+        });
+        const iterRank = (it) => {
+          const status = statusKey(it.status);
+          if (status === 'doing') return 0;
+          if (status === 'wait') return 1;
+          if (status === 'suspended') return 2;
+          if (status === 'closed') return 4;
+          return 3;
+        };
+        const sortIterations = (list) =>
+          list.slice().sort((a, b) => {
+            const rank = iterRank(a) - iterRank(b);
+            if (rank) return rank;
+            const byEnd = String(a.end || '').localeCompare(String(b.end || ''));
+            if (byEnd) return byEnd;
+            return String(a.name || '').localeCompare(String(b.name || ''), 'zh-Hans-CN');
+          });
+        const sortedProjects = (type) => {
+          const origin = new Map(projects.map((project, index) => [String(project.id), index]));
+          return projects
+            .filter((project) => typeOfProject(project) === type)
+            .slice()
+            .sort((a, b) => {
+              const active = Number(b.status === 'doing') - Number(a.status === 'doing');
+              if (active) return active;
+              return (origin.get(String(a.id)) || 0) - (origin.get(String(b.id)) || 0);
+            });
+        };
+        const statusTabs = [
+          { key: 'doing', label: '进行中' },
+          { key: 'wait', label: '未开始' },
+          { key: 'closed', label: '已关闭' },
+          { key: 'suspended', label: '已挂起' },
+        ];
+        const projectTypeGroups = sortedProjects('project');
+        const productTypeGroups = sortedProjects('product');
+        const typeGroups = [
+          {
+            key: 'project',
+            title: '项目型项目',
+            items: projectTypeGroups.filter((project) => statusKey(project.status) === boardStatus),
+            total: projectTypeGroups.length,
+          },
+          {
+            key: 'product',
+            title: '产品型项目',
+            items: productTypeGroups.filter((project) => statusKey(project.status) === boardStatus),
+            total: productTypeGroups.length,
+          },
+        ];
+        const selectedStatusLabel =
+          (statusTabs.find((tab) => tab.key === boardStatus) || statusTabs[0]).label;
+        const doingIterations = allIterations.filter((it) => statusKey(it.status) === 'doing');
+        const totals = projects.reduce(
+          (sum, project) => {
+            const stats = statsById.get(String(project.id));
+            if (stats) {
+              sum.storyTotal += stats.storyTotal;
+              sum.storyClosed += stats.storyClosed;
+              sum.bugTotal += stats.bugTotal;
+              sum.bugClosed += stats.bugClosed;
+            }
+            return sum;
+          },
+          { storyTotal: 0, storyClosed: 0, bugTotal: 0, bugClosed: 0 },
+        );
+        const activeProjects = projects.filter((project) => project.status === 'doing');
+        const busy = teamIterations.loading || teamStories.loading || teamBugs.loading;
+        const errors = [treeError, teamIterations.error, teamStories.error, teamBugs.error].filter(Boolean);
+        const refreshProjectBoard = () => {
+          loadTree(true);
+          loadTeamIterationsFast();
+          loadTeamStories(true);
+          loadTeamBugs(true);
+        };
+        const kpiCard = (title, active, total, accent, unit) => {
+          const percent = total > 0 ? Math.round((active / total) * 100) : 0;
+          return h(
+            'div',
+            { className: 'zt-board-kpi', style: { '--zt-board-accent': accent } },
+            h(
+              'div',
+              {
+                className: 'zt-board-ring',
+                style: {
+                  background:
+                    'conic-gradient(var(--zt-board-accent) ' + percent + '%, var(--zt-board-track) ' + percent + '%)',
+                },
+              },
+              h('span', null, percent + '%'),
+            ),
+            h(
+              'div',
+              { className: 'zt-board-kpi-body' },
+              h('div', { className: 'zt-board-kpi-label' }, title),
+              h(
+                'div',
+                { className: 'zt-board-kpi-value' },
+                h('b', null, String(active)),
+                h('span', null, ' 个进行中'),
+              ),
+              h('div', { className: 'zt-board-kpi-sub' }, '共 ' + total + ' 个' + (unit || '项目')),
+            ),
+          );
+        };
+        const statBar = (label, total, closed, kind) => {
+          const percent = total > 0 ? Math.round((closed / total) * 100) : 0;
+          return h(
+            'div',
+            { className: 'zt-board-stat zt-board-stat-' + kind },
+            h(
+              'div',
+              { className: 'zt-board-stat-head' },
+              h('span', { className: 'zt-board-stat-label' }, label),
+              h(
+                'span',
+                { className: 'zt-board-stat-value' },
+                h('b', null, String(total)),
+                h('em', null, '已关闭 ' + closed),
+              ),
+            ),
+            h('div', { className: 'zt-board-bar' }, h('span', { style: { width: percent + '%' } })),
+          );
+        };
+        const statusPill = (status, fallback) => {
+          const key = statusKey(status);
+          return h(
+            'span',
+            { className: 'zt-board-pill zt-board-pill-' + key },
+            statusLabel(status, fallback),
+          );
+        };
+        const statusDot = (status, fallback) => {
+          const key = statusKey(status);
+          return h(
+            'span',
+            { className: 'zt-board-status zt-board-status-' + key },
+            h('span', { className: 'zt-board-status-dot', 'aria-hidden': 'true' }),
+            h('span', { className: 'zt-board-status-text' }, statusLabel(status, fallback)),
+          );
+        };
+        const renderProjectCard = (project, groupKey) => {
+          const iterations = sortIterations(iterationsOf(project));
+          const current = iterations.filter((it) => statusKey(it.status) === 'doing');
+          const stats = statsById.get(String(project.id)) || {
+            storyTotal: 0,
+            storyClosed: 0,
+            bugTotal: 0,
+            bugClosed: 0,
+          };
+          const expanded = !!boardOpen[project.id];
+          const active = project.status === 'doing';
+          const toggle = () => setBoardOpen((prev) => Object.assign({}, prev, { [project.id]: !prev[project.id] }));
+          const onKeyDown = (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              toggle();
+            }
+          };
+          const currentName = current.length
+            ? current[0].name + (current.length > 1 ? ' 等 ' + current.length + ' 个' : '')
+            : '暂无进行中迭代';
+          return h(
+            'article',
+            {
+              key: project.id,
+              className:
+                'zt-board-card' +
+                (active ? '' : ' zt-board-card-inactive') +
+                (groupKey === 'product' ? ' zt-board-card-product' : ''),
+            },
+            h(
+              'div',
+              {
+                className: 'zt-board-card-head',
+                role: 'button',
+                tabIndex: 0,
+                'aria-expanded': expanded ? 'true' : 'false',
+                onClick: toggle,
+                onKeyDown,
+              },
+              h(
+                'div',
+                { className: 'zt-board-card-top' },
+                h('span', { className: 'zt-board-card-name', title: project.name }, project.name || '未命名项目'),
+                statusDot(project.status, project.statusText),
+              ),
+              h(
+                'div',
+                { className: 'zt-board-card-meta' },
+                h('span', { className: 'zt-board-pm' }, '负责人 ', h('b', null, project.pm || '未指定')),
+                h('span', { className: 'zt-board-meta-dot' }, '·'),
+                h('span', null, iterations.length + ' 个迭代'),
+              ),
+              h(
+                'div',
+                { className: 'zt-board-current' + (current.length ? '' : ' zt-board-current-none') },
+                h('span', { className: 'zt-board-current-label' }, current.length ? '当前迭代' : '迭代状态'),
+                h('span', { className: 'zt-board-current-name', title: currentName }, currentName),
+                project.feishuUrl
+                  ? h(
+                      'a',
+                      {
+                        className: 'zt-board-feishu-link',
+                        href: project.feishuUrl,
+                        target: '_blank',
+                        rel: 'noreferrer noopener',
+                        title: project.feishuUrl,
+                        onClick: (event) => event.stopPropagation(),
+                        onKeyDown: (event) => event.stopPropagation(),
+                      },
+                      '飞书地址',
+                    )
+                  : null,
+              ),
+              h(
+                'div',
+                { className: 'zt-board-stats' },
+                statBar('研发需求', stats.storyTotal, stats.storyClosed, 'story'),
+                statBar('BUG', stats.bugTotal, stats.bugClosed, 'bug'),
+              ),
+              h(
+                'div',
+                { className: 'zt-board-expand' },
+                h('span', null, expanded ? '收起迭代' : '展开迭代'),
+                h(GlyphIcon, { name: expanded ? 'chevron-up' : 'chevron-down', size: 14 }),
+              ),
+            ),
+            expanded
+              ? h(
+                  'div',
+                  { className: 'zt-board-iters' },
+                  iterations.length
+                    ? iterations.map((it) =>
+                        h(
+                          'button',
+                          {
+                            key: it.id,
+                            type: 'button',
+                            className: 'zt-board-iter',
+                            title: '进入项目视图查看该迭代',
+                            onClick: () => openIterationInProject(it),
+                          },
+                          h(
+                            'span',
+                            { className: 'zt-board-iter-main' },
+                            h('span', {
+                              className: 'zt-board-iter-dot zt-board-iter-dot-' + statusKey(it.status),
+                            }),
+                            h(
+                              'span',
+                              { className: 'zt-board-iter-name', title: it.name || '' },
+                              it.name || '未命名迭代',
+                            ),
+                            statusKey(it.status) === 'doing'
+                              ? h('span', { className: 'zt-board-iter-now' }, '当前迭代')
+                              : null,
+                            it.delayed ? h('span', { className: 'zt-board-iter-delayed' }, '延期') : null,
+                          ),
+                          h(
+                            'span',
+                            { className: 'zt-board-iter-side' },
+                            h('span', { className: 'zt-board-iter-date' }, dateRange(it)),
+                            statusPill(it.status, it.statusText),
+                            h(GlyphIcon, { name: 'chevron-right', size: 14 }),
+                          ),
+                        ),
+                      )
+                    : h('div', { className: 'zt-board-iters-empty' }, '该项目暂无迭代'),
+                )
+              : null,
+          );
+        };
+        const heading = h(
+          'div',
+          { className: 'zt-board-header', 'data-window-drag': true },
+          h(
+            'div',
+            null,
+            h('h1', { className: 'zt-board-title' }, 'BI'),
+            h(
+              'div',
+              { className: 'zt-board-sub' },
+              '全部项目 ' + projects.length + ' 个 · 进行中 ' + activeProjects.length + ' 个 · 数据来自禅道，打开页面自动同步',
+            ),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'zt-icon-btn' + (busy ? ' zt-spinning' : ''),
+              'data-window-drag-recall': true,
+              disabled: busy,
+              title: busy ? '刷新中…' : '刷新项目、迭代、需求与 BUG 数据',
+              'aria-label': '刷新 BI',
+              onClick: refreshProjectBoard,
+            },
+            h(GlyphIcon, { name: 'refresh', size: 16 }),
+          ),
+        );
+        const children = [heading];
+        if (!projects.length) {
+          children.push(
+            h(
+              'div',
+              { className: 'zt-board-empty' },
+              treeError ? '项目加载失败：' + treeError : '正在加载项目…',
+            ),
+          );
+        } else {
+          if (errors.length) {
+            children.push(h('div', { className: 'zt-board-error' }, '部分数据同步失败：' + errors.join('；')));
+          }
+          children.push(
+            h(
+              'div',
+              { className: 'zt-board-kpis' },
+              kpiCard(
+                '项目型项目',
+                sortedProjects('project').filter((p) => p.status === 'doing').length,
+                sortedProjects('project').length,
+                'var(--zt-board-project)',
+              ),
+              kpiCard(
+                '产品型项目',
+                sortedProjects('product').filter((p) => p.status === 'doing').length,
+                sortedProjects('product').length,
+                'var(--zt-board-product)',
+              ),
+              kpiCard(
+                '迭代',
+                doingIterations.length,
+                allIterations.length,
+                'var(--td-brand-color)',
+                '迭代',
+              ),
+            ),
+            h(
+              'div',
+              { className: 'zt-board-totals' },
+              h(
+                'span',
+                { className: 'zt-board-total' },
+                '研发需求 ', h('b', null, String(totals.storyTotal)),
+                ' · 已关闭 ', h('b', null, String(totals.storyClosed)),
+              ),
+              h(
+                'span',
+                { className: 'zt-board-total' },
+                'BUG ', h('b', null, String(totals.bugTotal)),
+                ' · 已关闭 ', h('b', null, String(totals.bugClosed)),
+              ),
+              h(
+                'span',
+                { className: 'zt-board-total' },
+                '迭代 ', h('b', null, String(allIterations.length)),
+                ' · 进行中 ', h('b', null, String(doingIterations.length)),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'zt-board-tabs', role: 'tablist', 'aria-label': '项目状态' },
+              statusTabs.map((tab) => {
+                const active = boardStatus === tab.key;
+                const count = projects.filter((project) => statusKey(project.status) === tab.key).length;
+                return h(
+                  'button',
+                  {
+                    key: tab.key,
+                    type: 'button',
+                    role: 'tab',
+                    'aria-selected': active ? 'true' : 'false',
+                    className: 'zt-board-tab' + (active ? ' zt-board-tab-active' : ''),
+                    onClick: () => setBoardStatus(tab.key),
+                  },
+                  h('span', null, tab.label),
+                  h('span', { className: 'zt-board-tab-count' }, String(count)),
+                );
+              }),
+            ),
+          );
+          typeGroups.forEach((group) => {
+            children.push(
+              h(
+                'section',
+                { key: group.key, className: 'zt-board-section' },
+                h(
+                  'div',
+                  { className: 'zt-board-section-head' },
+                  h(
+                    'div',
+                    { className: 'zt-board-section-title' },
+                    h('span', { className: 'zt-board-section-dot zt-board-section-dot-' + group.key }),
+                    group.title,
+                  ),
+                  h(
+                    'span',
+                    { className: 'zt-board-section-count' },
+                    selectedStatusLabel + ' ' + group.items.length + ' / 共 ' + group.total,
+                  ),
+                ),
+                group.items.length
+                  ? h(
+                      'div',
+                      { className: 'zt-board-grid' },
+                      group.items.map((project) => renderProjectCard(project, group.key)),
+                    )
+                  : h('div', { className: 'zt-board-section-empty' }, '暂无项目'),
+              ),
+            );
+          });
+        }
+        return h('div', { className: 'zt-board' }, h('div', { className: 'zt-board-inner' }, ...children));
+      };
+
+      const renderMemberBoard = () => {
+        const data = memberBoard.data || { members: [], totals: {} };
+        const members = Array.isArray(data.members) ? data.members : [];
+        const totals = data.totals || {};
+        const loading = !!memberBoard.loading;
+        const error = memberBoard.error || '';
+        if (data.restricted) {
+          return h(
+            'div',
+            { className: 'zt-board zt-member-board' },
+            h('div', { className: 'zt-member-restricted' }, '成员看板仅高层管理可见'),
+          );
+        }
+        const accentPalette = ['#3b7ff6', '#18a884', '#8b5cf6', '#e08934', '#d54941', '#0ea5a4', '#6b7cff', '#c04ea4'];
+        const memberAccent = (member) => {
+          let hash = 0;
+          const key = String((member && (member.key || member.account || member.name)) || '');
+          for (let i = 0; i < key.length; i += 1) hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+          return accentPalette[hash % accentPalette.length];
+        };
+        const statusKey = (status) => ({ doing: 'doing', wait: 'wait', suspended: 'suspended', closed: 'closed' }[status] || 'other');
+        const statusLabel = (status, fallback) => fallback || ({ doing: '进行中', wait: '未开始', suspended: '已挂起', closed: '已关闭' }[status] || '');
+        const renderRadar = (evaluation) => {
+          const dims = evaluation && Array.isArray(evaluation.dimensions) ? evaluation.dimensions : [];
+          if (dims.length < 3) return null;
+          const cx = 160;
+          const cy = 132;
+          const radius = 74;
+          const angleAt = (index) => -Math.PI / 2 + (index * 2 * Math.PI) / dims.length;
+          const pointAt = (index, ratio) => [
+            cx + Math.cos(angleAt(index)) * radius * ratio,
+            cy + Math.sin(angleAt(index)) * radius * ratio,
+          ];
+          const polygon = (ratio) =>
+            dims
+              .map((_, index) => pointAt(index, ratio).map((value) => value.toFixed(1)).join(','))
+              .join(' ');
+          const dataPoints = dims.map((dim, index) =>
+            pointAt(index, Math.max(0, Math.min(100, Number(dim.score) || 0)) / 100),
+          );
+          return h(
+            'svg',
+            {
+              className: 'zt-member-radar',
+              viewBox: '0 0 320 260',
+              role: 'img',
+              'aria-label': dims.length + '维能力雷达图',
+            },
+            [0.25, 0.5, 0.75, 1].map((ratio) =>
+              h('polygon', { key: 'ring-' + ratio, className: 'zt-member-radar-ring', points: polygon(ratio) }),
+            ),
+            dims.map((dim, index) => {
+              const [x, y] = pointAt(index, 1);
+              return h('line', {
+                key: 'axis-' + (dim.key || index),
+                className: 'zt-member-radar-axis',
+                x1: cx,
+                y1: cy,
+                x2: x,
+                y2: y,
+              });
+            }),
+            h('polygon', {
+              className: 'zt-member-radar-area',
+              points: dataPoints.map((point) => point.map((value) => value.toFixed(1)).join(',')).join(' '),
+            }),
+            dataPoints.map((point, index) =>
+              h('circle', {
+                key: 'dot-' + index,
+                className: 'zt-member-radar-dot',
+                cx: point[0].toFixed(1),
+                cy: point[1].toFixed(1),
+                r: 3.2,
+              }),
+            ),
+            dims.map((dim, index) => {
+              const [x, y] = pointAt(index, 1.28);
+              const cos = Math.cos(angleAt(index));
+              const anchor = cos > 0.3 ? 'start' : cos < -0.3 ? 'end' : 'middle';
+              return h(
+                'text',
+                {
+                  key: 'label-' + (dim.key || index),
+                  className: 'zt-member-radar-label',
+                  x: x.toFixed(1),
+                  y: y.toFixed(1),
+                  textAnchor: anchor,
+                  dominantBaseline: 'middle',
+                },
+                dim.label,
+              );
+            }),
+          );
+        };
+        const selected =
+          members.find((m) => m.key === memberBoardSelected || m.account === memberBoardSelected) ||
+          members.find((m) => me.account && m.account === me.account) ||
+          members[0] ||
+          null;
+        const percentOf = (stat) => {
+          const total = Number(stat && stat.total) || 0;
+          const closed = Number(stat && stat.closed) || 0;
+          return total > 0 ? Math.round((closed / total) * 100) : 0;
+        };
+        const kpiClick = (kind) => ({
+          role: 'button',
+          tabIndex: 0,
+          onClick: () => setMemberDetail({ kind, filter: 'all' }),
+          onKeyDown: (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              setMemberDetail({ kind, filter: 'all' });
+            }
+          },
+        });
+        const ringKpi = (label, stat, accent, kind) => {
+          const total = Number(stat && stat.total) || 0;
+          const closed = Number(stat && stat.closed) || 0;
+          const percent = percentOf(stat);
+          return h(
+            'div',
+            Object.assign({ className: 'zt-member-kpi', style: { '--zt-member-accent': accent } }, kpiClick(kind)),
+            h(
+              'div',
+              { className: 'zt-member-ring', style: { background: 'conic-gradient(var(--zt-member-accent) ' + percent + '%, var(--zt-member-track) ' + percent + '%)' } },
+              h('span', null, percent + '%'),
+            ),
+            h(
+              'div',
+              { className: 'zt-member-kpi-body' },
+              h('div', { className: 'zt-member-kpi-label' }, label),
+              h('div', { className: 'zt-member-kpi-value' }, h('b', null, total), ' 项'),
+              h('div', { className: 'zt-member-kpi-sub' }, '已关闭 ' + closed + ' · 未关闭 ' + Math.max(0, total - closed)),
+            ),
+          );
+        };
+        const plainKpi = (label, value, unit, glyph, kind) =>
+          h(
+            'div',
+            Object.assign({ className: 'zt-member-kpi zt-member-kpi-plain' }, kpiClick(kind)),
+            h('span', { className: 'zt-member-kpi-icon' }, h(GlyphIcon, { name: glyph, size: 20 })),
+            h(
+              'div',
+              { className: 'zt-member-kpi-body' },
+              h('div', { className: 'zt-member-kpi-label' }, label),
+              h('div', { className: 'zt-member-kpi-value' }, h('b', null, value), ' ' + unit),
+            ),
+          );
+        const barRow = (label, stat, accent) => {
+          const total = Number(stat && stat.total) || 0;
+          const closed = Number(stat && stat.closed) || 0;
+          const percent = percentOf(stat);
+          return h(
+            'div',
+            { className: 'zt-member-bar-row', style: { '--zt-member-accent': accent } },
+            h('span', { className: 'zt-member-bar-label' }, label),
+            h('div', { className: 'zt-member-bar-track' }, h('span', { style: { width: percent + '%' } })),
+            h('span', { className: 'zt-member-bar-value' }, closed + ' / ' + total),
+            h('span', { className: 'zt-member-bar-percent' }, percent + '%'),
+          );
+        };
+        const chip = (label, title, status, statusText, key) =>
+          h(
+            'span',
+            { key: key || label, className: 'zt-member-chip', title },
+            h('i', { className: 'zt-member-chip-dot zt-member-chip-dot-' + statusKey(status), 'aria-hidden': true }),
+            h('span', { className: 'zt-member-chip-name' }, label),
+            statusText ? h('em', { className: 'zt-member-chip-status' }, statusText) : null,
+          );
+        const children = [];
+        children.push(
+          h(
+            'div',
+            { className: 'zt-board-header', 'data-window-drag': true },
+            h(
+              'div',
+              null,
+              h('h1', { className: 'zt-board-title' }, '成员'),
+              h(
+                'div',
+                { className: 'zt-board-sub' },
+                '共 ' + members.length + ' 位成员 · ' + (Number(totals.projects) || 0) + ' 个项目 · ' + (Number(totals.iterations) || 0) + ' 个迭代 · 数据来自禅道',
+              ),
+            ),
+            h(
+              'button',
+              {
+                className: 'zt-icon-btn' + (loading ? ' zt-spinning' : ''),
+                'data-window-drag-recall': true,
+                type: 'button',
+                disabled: loading,
+                title: loading ? '刷新中…' : '从禅道重新同步成员数据',
+                'aria-label': '刷新成员',
+                onClick: () => loadMemberBoard(true),
+              },
+              h(GlyphIcon, { name: 'refresh', size: 16 }),
+            ),
+          ),
+        );
+        if (error) children.push(h('div', { className: 'zt-board-error' }, '成员同步失败：' + error));
+        if (!members.length) {
+          children.push(
+            h(
+              'div',
+              { className: 'zt-board-empty' },
+              loading ? '正在同步成员数据…' : '暂无成员数据',
+            ),
+          );
+        } else {
+          const query = String(memberBoardQuery || '').trim().toLowerCase();
+          const filteredMembers = members.filter((member) => {
+            if (!query) return true;
+            return [member.name, member.account].join(' ').toLowerCase().includes(query);
+          });
+          const deptGroups = [];
+          const deptGroupMap = new Map();
+          filteredMembers.forEach((member) => {
+            const dept = member.dept || '未分配部门';
+            let group = deptGroupMap.get(dept);
+            if (!group) {
+              group = { dept, deptId: Number(member.deptId) || 0, items: [] };
+              deptGroupMap.set(dept, group);
+              deptGroups.push(group);
+            }
+            group.items.push(member);
+            if (Number(member.deptId) && (!group.deptId || Number(member.deptId) < group.deptId)) group.deptId = Number(member.deptId);
+          });
+          deptGroups.sort((a, b) => {
+            const au = a.dept === '未分配部门';
+            const bu = b.dept === '未分配部门';
+            if (au !== bu) return au ? 1 : -1;
+            if (a.deptId !== b.deptId) return a.deptId - b.deptId;
+            return a.dept.localeCompare(b.dept, 'zh-Hans-CN');
+          });
+          const sidebar = h(
+            'aside',
+            { className: 'zt-member-sidebar', 'aria-label': '成员列表' },
+            h('div', { className: 'zt-member-sidebar-head' }, h('div', { className: 'zt-member-sidebar-title' }, '成员列表')),
+            h('input', {
+              className: 'zt-member-search',
+              type: 'search',
+              placeholder: '搜索成员姓名',
+              value: memberBoardQuery,
+              'aria-label': '搜索成员姓名',
+              onChange: (event) => setMemberBoardQuery(event.target.value),
+            }),
+            filteredMembers.length
+              ? h(
+                  'div',
+                  { className: 'zt-member-dept-list' },
+                  deptGroups.map((group) =>
+                    (() => {
+                      const collapsed = !query && memberBoardCollapsed[group.dept] === true;
+                      return h(
+                        'div',
+                        { className: 'zt-member-dept', key: group.dept },
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'zt-member-dept-head',
+                            'aria-expanded': collapsed ? 'false' : 'true',
+                            onClick: () =>
+                              setMemberBoardCollapsed((prev) => Object.assign({}, prev, { [group.dept]: !collapsed })),
+                          },
+                          h(
+                            'span',
+                            { className: 'zt-member-dept-caret' },
+                            h(GlyphIcon, { name: collapsed ? 'chevron-right' : 'chevron-down', size: 12 }),
+                          ),
+                          h('span', { className: 'zt-member-dept-name' }, group.dept),
+                          h('span', { className: 'zt-member-dept-count' }, String(group.items.length)),
+                        ),
+                        collapsed
+                          ? null
+                          : h(
+                              'div',
+                              { className: 'zt-member-dept-items' },
+                              group.items.map((member) => {
+                        const active = selected && selected.key === member.key && selected.account === member.account;
+                        const total = (member.tasks.total || 0) + (member.stories.total || 0) + (member.bugs.total || 0);
+                        return h(
+                          'button',
+                          {
+                            key: member.key || member.account || member.name,
+                            type: 'button',
+                            className: 'zt-member-nav-item' + (active ? ' zt-member-nav-item-active' : ''),
+                            style: { '--zt-member-accent': memberAccent(member) },
+                            title: (member.name || '') + (total ? ' · ' + total + ' 项工作' : ''),
+                            'aria-current': active ? 'true' : undefined,
+                            'data-account': member.account || member.name || '',
+                            onClick: () => setMemberBoardSelected(member.key || member.account || member.name),
+                          },
+                          h('span', { className: 'zt-member-nav-dot', 'aria-hidden': 'true' }),
+                          h('span', { className: 'zt-member-nav-name' }, member.name || member.account || '未命名成员'),
+                          member.role ? h('span', { className: 'zt-member-nav-role' }, member.role) : null,
+                        );
+                      }),
+                            ),
+                      );
+                    })(),
+                  ),
+                )
+              : h('div', { className: 'zt-member-sidebar-empty' }, query ? '没有找到匹配的成员' : '暂无成员'),
+          );
+          const detailChildren = [];
+          if (selected) {
+            const accent = memberAccent(selected);
+            const rating = Math.min(5, Math.max(1, Math.round(Number(selected.rating) || 3)));
+            const evaluation =
+              selected.evaluation && Array.isArray(selected.evaluation.dimensions) ? selected.evaluation : null;
+            const projectList = Array.isArray(selected.projectList) ? selected.projectList : [];
+            const iterationList = Array.isArray(selected.iterationList) ? selected.iterationList : [];
+            detailChildren.push(
+              h(
+                'div',
+                { className: 'zt-member-hero', style: { '--zt-member-accent': accent } },
+                h(
+                  'div',
+                  { className: 'zt-member-hero-head' },
+                  h(
+                    'span',
+                    {
+                      className: 'zt-member-hero-avatar' + (selected.avatarUrl ? ' has-img' : ''),
+                      'aria-hidden': 'true',
+                    },
+                    h('span', { className: 'zt-member-hero-avatar-fallback' }, String(selected.name || selected.account || '?').slice(0, 1)),
+                    selected.avatarUrl
+                      ? h('img', {
+                          className: 'zt-member-hero-avatar-img',
+                          src: selected.avatarUrl,
+                          alt: '',
+                          loading: 'lazy',
+                          onError: (event) => {
+                            const parent = event.currentTarget.parentElement;
+                            if (parent) parent.classList.remove('has-img');
+                            event.currentTarget.remove();
+                          },
+                        })
+                      : null,
+                  ),
+                h(
+                  'div',
+                  { className: 'zt-member-hero-body' },
+                  h(
+                    'div',
+                    { className: 'zt-member-hero-title' },
+                    h('div', { className: 'zt-member-hero-name' }, selected.name || selected.account || '未命名成员'),
+                    selected.role
+                      ? h('span', { className: 'zt-member-hero-role' }, selected.role)
+                      : null,
+                  ),
+                  Array.isArray(selected.certifications) && selected.certifications.length
+                    ? h(
+                        'div',
+                        { className: 'zt-member-hero-certs' },
+                        h('span', { className: 'zt-member-hero-certs-label' }, '认证'),
+                        selected.certifications.map((cert) =>
+                          h(
+                            'span',
+                            {
+                              key: cert.name,
+                              className: 'zt-member-cert' + (cert.granted ? ' is-granted' : ''),
+                              title: cert.name + (cert.granted ? '：已获得' : '：未获得'),
+                            },
+                            h('span', { className: 'zt-member-cert-mark', 'aria-hidden': 'true' }, cert.granted ? '✅' : '❌'),
+                            h('span', { className: 'zt-member-cert-name' }, cert.name),
+                          ),
+                        ),
+                      )
+                    : null,
+                ),
+                h(
+                  'div',
+                  {
+                    className: 'zt-member-hero-rating',
+                    title: '评级 ' + rating + ' / 5',
+                    'aria-label': '评级 ' + rating + ' / 5',
+                  },
+                  Array.from({ length: 5 }, (_, index) =>
+                    h(
+                      'span',
+                      {
+                        key: index,
+                        className: 'zt-member-hero-rating-star' + (index < rating ? ' is-on' : ''),
+                        'aria-hidden': 'true',
+                      },
+                      '🌻',
+                    ),
+                  ),
+                ),
+                ),
+                evaluation
+                  ? h(
+                      'div',
+                      { className: 'zt-member-hero-eval' },
+                      h('div', { className: 'zt-member-radar-wrap' }, renderRadar(evaluation)),
+                      h(
+                        'div',
+                        { className: 'zt-member-eval-summary' },
+                        h(
+                          'div',
+                          { className: 'zt-member-eval-head' },
+                          h(
+                            'div',
+                            { className: 'zt-member-eval-total' },
+                            h('span', { className: 'zt-member-eval-total-label' }, '综合评分'),
+                            h('b', null, String(Math.round(Number(evaluation.total) || 0))),
+                            h('span', { className: 'zt-member-eval-total-unit' }, '/ 100'),
+                          ),
+                          h(
+                            'span',
+                            {
+                              className: 'zt-member-eval-grade',
+                              'data-tone':
+                                (Number(evaluation.total) || 0) >= 90
+                                  ? 'excellent'
+                                  : (Number(evaluation.total) || 0) >= 80
+                                    ? 'good'
+                                    : (Number(evaluation.total) || 0) >= 70
+                                      ? 'watch'
+                                      : 'low',
+                            },
+                            (Number(evaluation.total) || 0) >= 90
+                              ? '优秀'
+                              : (Number(evaluation.total) || 0) >= 80
+                                ? '良好'
+                                : (Number(evaluation.total) || 0) >= 70
+                                  ? '达标'
+                                  : '待提升',
+                          ),
+                        ),
+                        h(
+                          'div',
+                          { className: 'zt-member-eval-dims' },
+                          evaluation.dimensions.map((dim) =>
+                            h(
+                              'div',
+                              { className: 'zt-member-eval-dim', key: dim.key || dim.label },
+                              h('span', { className: 'zt-member-eval-dim-label' }, dim.label),
+                              h(
+                                'b',
+                                {
+                                  className: 'zt-member-eval-dim-score',
+                                  'data-tone':
+                                    Number(dim.score) >= 90
+                                      ? 'excellent'
+                                      : Number(dim.score) >= 80
+                                        ? 'good'
+                                        : 'watch',
+                                },
+                                String(dim.score),
+                              ),
+                            ),
+                          ),
+                        ),
+                        h(
+                          'div',
+                          { className: 'zt-member-eval-notes' },
+                          h(
+                            'div',
+                            { className: 'zt-member-eval-note zt-member-eval-note-good' },
+                            h('span', { className: 'zt-member-eval-note-tag' }, '亮点'),
+                            h('span', { className: 'zt-member-eval-note-text' }, evaluation.encouragement || ''),
+                          ),
+                          h(
+                            'div',
+                            { className: 'zt-member-eval-note zt-member-eval-note-advice' },
+                            h('span', { className: 'zt-member-eval-note-tag' }, '提升建议'),
+                            h(
+                              'span',
+                              { className: 'zt-member-eval-note-text' },
+                              String(evaluation.advice || '').replace(/^建议/, ''),
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
+                  : null,
+              ),
+            );
+            detailChildren.push(
+              h(
+                'div',
+                { className: 'zt-member-kpis' },
+                plainKpi('参与项目', Number(selected.projectsCount) || 0, '个', 'folder-open', 'projects'),
+                plainKpi('参与迭代', Number(selected.iterationsCount) || 0, '个', 'clock', 'iterations'),
+                ringKpi('研发需求', selected.stories, '#7c5cfc', 'stories'),
+                ringKpi('BUG', selected.bugs, '#d54941', 'bugs'),
+                ringKpi('任务', selected.tasks, '#3b7ff6', 'tasks'),
+              ),
+            );
+            detailChildren.push(
+              h(
+                'section',
+                { className: 'zt-member-chart' },
+                h(
+                  'div',
+                  { className: 'zt-member-chart-head' },
+                  h('span', { className: 'zt-member-chart-title' }, '工作项关闭情况'),
+                  h('span', { className: 'zt-member-chart-hint' }, '已关闭 / 总数'),
+                ),
+                h(
+                  'div',
+                  { className: 'zt-member-bars' },
+                  barRow('研发需求', selected.stories, '#7c5cfc'),
+                  barRow('BUG', selected.bugs, '#d54941'),
+                  barRow('任务', selected.tasks, '#3b7ff6'),
+                ),
+              ),
+            );
+            const managedList = Array.isArray(selected.managedProjects) ? selected.managedProjects : [];
+            if (managedList.length) {
+              detailChildren.push(
+                h(
+                  'section',
+                  { className: 'zt-member-managed' },
+                  h(
+                    'div',
+                    { className: 'zt-member-managed-head' },
+                    h('span', { className: 'zt-member-managed-title' }, '负责的项目'),
+                    h('span', { className: 'zt-member-panel-count' }, String(managedList.length)),
+                  ),
+                  h(
+                    'div',
+                    { className: 'zt-member-managed-list' },
+                    managedList.map((project) =>
+                      h(
+                        'article',
+                        { key: project.id || project.name, className: 'zt-member-managed-card' },
+                        h(
+                          'div',
+                          { className: 'zt-member-managed-top' },
+                          h('span', { className: 'zt-member-managed-name', title: project.name || '' }, project.name || '未命名项目'),
+                          h(
+                            'span',
+                            {
+                              className:
+                                'zt-member-managed-pill zt-member-managed-pill-' + statusKey(project.status),
+                            },
+                            statusLabel(project.status, project.statusText),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }
+            const trainingList = Array.isArray(selected.trainings) ? selected.trainings : [];
+            const examList = Array.isArray(selected.exams) ? selected.exams : [];
+            const recordPanel = (title, rows, kind) =>
+              h(
+                'section',
+                { className: 'zt-member-panel zt-member-record-panel' },
+                h('div', { className: 'zt-member-panel-head' }, h('span', null, title), h('span', { className: 'zt-member-panel-count' }, String(rows.length))),
+                rows.length
+                  ? h(
+                      'div',
+                      { className: 'zt-member-record-list' },
+                      rows.map((record, index) =>
+                        h(
+                          'div',
+                          { key: kind + ':' + record.date + ':' + record.name + ':' + index, className: 'zt-member-record' },
+                          h('span', { className: 'zt-member-record-date' }, record.date || ''),
+                          h('span', { className: 'zt-member-record-name', title: record.name || '' }, record.name || ''),
+                        ),
+                      ),
+                    )
+                  : h('div', { className: 'zt-member-panel-empty' }, title === '通过的培训' ? '暂无通过的培训' : '暂无通过的考试'),
+              );
+            detailChildren.push(
+              h(
+                'div',
+                { className: 'zt-member-records-wrap' },
+                recordPanel('通过的培训', trainingList, 'training'),
+                recordPanel('通过的考试', examList, 'exam'),
+              ),
+            );
+            detailChildren.push(
+              h(
+                'div',
+                { className: 'zt-member-panels' },
+                h(
+                  'section',
+                  { className: 'zt-member-panel' },
+                  h('div', { className: 'zt-member-panel-head' }, h('span', null, '参与项目'), h('span', { className: 'zt-member-panel-count' }, String(projectList.length))),
+                  projectList.length
+                    ? h(
+                        'div',
+                        { className: 'zt-member-chips' },
+                        projectList.map((project) =>
+                          chip(
+                            project.name || '未命名项目',
+                            (project.statusText || project.status || '') + (project.pm ? ' · 负责人 ' + project.pm : ''),
+                            project.status,
+                            statusLabel(project.status, project.statusText),
+                            project.id || project.name,
+                          ),
+                        ),
+                      )
+                    : h('div', { className: 'zt-member-panel-empty' }, '暂无参与项目'),
+                ),
+                h(
+                  'section',
+                  { className: 'zt-member-panel' },
+                  h('div', { className: 'zt-member-panel-head' }, h('span', null, '参与迭代'), h('span', { className: 'zt-member-panel-count' }, String(iterationList.length))),
+                  iterationList.length
+                    ? h(
+                        'div',
+                        { className: 'zt-member-chips' },
+                        iterationList.map((iteration) =>
+                          chip(
+                            iteration.name || '未命名迭代',
+                            (iteration.projectName ? iteration.projectName + ' / ' : '') + (iteration.statusText || '') + (iteration.begin && iteration.end ? ' · ' + iteration.begin + ' ~ ' + iteration.end : ''),
+                            iteration.status,
+                            statusLabel(iteration.status, iteration.statusText),
+                            iteration.id || iteration.name,
+                          ),
+                        ),
+                      )
+                    : h('div', { className: 'zt-member-panel-empty' }, '暂无参与迭代'),
+                ),
+              ),
+            );
+          }
+          const content = selected
+            ? h('div', { className: 'zt-member-content' }, ...detailChildren)
+            : h('div', { className: 'zt-member-content' }, h('div', { className: 'zt-member-panel-empty' }, '请选择成员'));
+          children.push(h('div', { className: 'zt-member-layout' }, sidebar, content));
+        }
+        return h('div', { className: 'zt-board zt-member-board' }, h('div', { className: 'zt-board-inner' }, ...children));
       };
 
       const renderIterations = () => {
@@ -16882,6 +18360,41 @@ window.__ModuleLoader__.load({
               ),
             ]
           : null,
+        taskRowMenu
+          ? [
+              h('div', { key: 'task-row-backdrop', className: 'zt-menu-backdrop', onClick: () => setTaskRowMenu(null) }),
+              h(
+                'div',
+                {
+                  key: 'task-row-menu',
+                  className: 'zt-context-menu zt-task-row-menu',
+                  style: { left: taskRowMenu.x, top: taskRowMenu.y },
+                  role: 'menu',
+                  'aria-label': '任务操作',
+                },
+                h(
+                  'div',
+                  { className: 'zt-context-head', title: taskRowMenu.task.title || '' },
+                  taskRowMenu.task.title || '任务 #' + taskRowMenu.task.id,
+                ),
+                h(
+                  'button',
+                  {
+                    className: 'zt-context-item zt-context-item-danger',
+                    type: 'button',
+                    role: 'menuitem',
+                    onClick: () => {
+                      const task = taskRowMenu.task;
+                      setTaskRowMenu(null);
+                      setTaskDeleteConfirm({ task, busy: false, error: '' });
+                    },
+                  },
+                  h(GlyphIcon, { name: 'trash', size: 14 }),
+                  h('span', null, '删除任务'),
+                ),
+              ),
+            ]
+          : null,
         settingsOpen
           ? h(
               'dialog',
@@ -17623,7 +19136,7 @@ window.__ModuleLoader__.load({
                   h(
                     'div',
                     { className: 'zt-settings-foot' },
-                    h('span', { className: 'zt-settings-copy' }, '© 数字探索'),
+                    h('span', { className: 'zt-settings-copy' }, '© 禅道 AI 工作台'),
                     h('span', { className: 'zt-settings-sep' }, '·'),
                     h(
                       'a',
@@ -17655,7 +19168,7 @@ window.__ModuleLoader__.load({
           'nav',
           { className: 'zt-nav' + (navDraggingKey ? ' zt-nav-dragging' : ''), 'aria-label': '页面切换' },
           h('div', { className: 'zt-nav-spacer', 'aria-hidden': true }),
-          ...navOrder.map((key) => {
+          ...navOrder.filter((key) => key !== 'members' || isTopUser).map((key) => {
             const def = NAV_ITEM_DEFS[key];
             if (!def) return null;
             return h(
@@ -17937,7 +19450,16 @@ window.__ModuleLoader__.load({
                   ? h('div', { className: 'zt-empty' }, '没有匹配的项目或迭代')
                   : null,
                 !treeError && treeBusy ? h('div', { className: 'zt-tree-busy' }, '刷新中…') : null,
-                visibleProjects.map(({ project, execs: execList }) => {
+                projectTreeItems.map((entry) => {
+                  if (entry.title) {
+                    return h(
+                      'div',
+                      { key: 'g' + entry.group, className: 'zt-tree-section' },
+                      h('span', { className: 'zt-tree-section-title' }, entry.title),
+                      h('span', { className: 'zt-tree-section-count' }, String(entry.count)),
+                    );
+                  }
+                  const { project, execs: execList } = entry.projectEntry;
                   const open = query ? true : !!openProjects[project.id];
                   return h(
                     'div',
@@ -18117,7 +19639,7 @@ window.__ModuleLoader__.load({
         h(
           'main',
           {
-            className: 'zt-main' + (view === 'dashboard' || view === 'calendar' ? ' zt-main-dashboard' : view === 'team' ? ' zt-main-team' : view === 'stories' ? ' zt-main-stories' : view === 'bugs' ? ' zt-main-team' : view === 'iterations' ? ' zt-main-iterations' : ''),
+            className: 'zt-main' + (view === 'dashboard' || view === 'calendar' ? ' zt-main-dashboard' : view === 'board' ? ' zt-main-board' : view === 'members' ? ' zt-main-members' : view === 'team' ? ' zt-main-team' : view === 'stories' ? ' zt-main-stories' : view === 'bugs' ? ' zt-main-team' : view === 'iterations' ? ' zt-main-iterations' : ''),
             onDoubleClick: (event) => {
               if (view !== 'list' || !['story', 'bug', 'task'].includes(tab) || !selection.executionId) return;
               if (event.target.closest('tr, button, a, input, select, textarea, .zt-main-head, .zt-modal-dialog')) return;
@@ -18138,6 +19660,8 @@ window.__ModuleLoader__.load({
           },
           h('div', { className: 'zt-main-dragstrip', 'aria-hidden': true }),
           view === 'dashboard' ? h('div', { className: 'zt-dashboard' }, renderDashboard()) : null,
+          view === 'board' ? renderProjectBoard() : null,
+          view === 'members' && isTopUser ? renderMemberBoard() : null,
           view === 'calendar' ? h('div', { className: 'zt-dashboard zt-dashboard-calendar' }, h('div', { className: 'zt-dash-inner zt-dash-inner-calendar' }, renderCalendarView())) : null,
           view === 'team' ? h('div', { className: 'zt-team-wrap' }, renderTeamTasks()) : null,
           view === 'stories' ? h('div', { className: 'zt-team-wrap' }, renderRequirements()) : null,
@@ -18404,6 +19928,7 @@ window.__ModuleLoader__.load({
                           key: item.type + item.id,
                           draggable: true,
                           onDragStart: (e) => onDragStart(e, { type: item.type, id: item.id, title: item.title }),
+                          onContextMenu: (event) => openTaskRowMenu(event, item),
                         },
                         visibleColumns.map((column) => renderCell(item, column.key)),
                       ),
@@ -18869,6 +20394,7 @@ window.__ModuleLoader__.load({
         taskDeleteDialog,
         teamBulkDeleteDialog,
         taskIterPickerDialog,
+        memberDetailDialog,
         actionError ? h('div', { className: 'zt-toast' }, actionError) : null,
         floatChat && !nativeMode
           ? h(
@@ -19652,6 +21178,10 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-tree-head-toggle:disabled{opacity:.45;cursor:default}
 .zt-tree-head-status{margin-left:4px;min-width:62px;justify-content:flex-end}
 .zt-tree-row{display:flex;align-items:center;gap:8px;height:34px;padding:0 8px;border-radius:6px;cursor:pointer;user-select:none;min-width:0;overflow:hidden;transition:background-color .12s linear}
+.zt-tree-section{display:flex;align-items:center;gap:6px;height:26px;padding:0 8px;margin-top:6px;color:var(--td-text-color-placeholder);font-size:11px;font-weight:500;line-height:18px;user-select:none}
+.zt-tree-section:first-child{margin-top:0}
+.zt-tree-section-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.zt-tree-section-count{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:16px;padding:0 5px;border-radius:8px;background:var(--td-bg-color-secondarycontainer);color:var(--td-text-color-placeholder);font-size:10px;line-height:16px}
 .zt-tree-row:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05))}
 .zt-tree-project{font-weight:500}
 .zt-tree-project .zt-name{color:var(--td-text-color-primary)}
@@ -19976,7 +21506,7 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-mytask-row-meta{flex:0 0 auto;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--td-text-color-secondary)}
 .zt-mytask-card-overdue .zt-mytask-row-meta{color:var(--td-error-color);font-weight:600}
 .zt-mytask-empty{padding:12px 4px;font-size:12px;color:var(--td-text-color-placeholder)}
-/* 仪表盘顶部：数字探索小助理（左气泡 / 右形象） */
+/* 仪表盘顶部：禅道小助理（左气泡 / 右形象） */
 .zt-ai-hero{display:flex;align-items:flex-end;gap:16px;min-width:0}
 .zt-ai-bubbles{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:10px}
 .zt-ai-bubbles > .zt-ai-bubble{flex:0 0 auto}
@@ -20857,9 +22387,13 @@ body[data-ds-dark-theme] .zt-root .zt-table td{border-bottom-color:rgba(255,255,
 .zt-hint{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center;font-size:12px;line-height:18px;color:var(--dsw-alias-label-caption,var(--td-text-color-placeholder))}
 .zt-menu-backdrop{position:fixed;inset:0;z-index:39}
 .zt-context-menu{position:fixed;z-index:41;min-width:168px;padding:4px;border:1px solid var(--td-component-stroke);border-radius:8px;background:var(--td-bg-color-container);box-shadow:var(--td-shadow-3,0 6px 24px rgba(0,0,0,.12))}
+.zt-task-row-menu{max-width:230px}
 .zt-context-item{display:flex;align-items:center;gap:8px;width:100%;height:32px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:var(--td-text-color-primary);font-size:13px;line-height:20px;text-align:left;cursor:pointer}
 .zt-context-item:hover{background:var(--td-bg-color-container-hover)}
 .zt-context-item svg{color:var(--td-text-color-secondary)}
+.zt-context-item-danger{color:var(--td-error-color,#d54941)}
+.zt-context-item-danger svg{color:var(--td-error-color,#d54941)}
+.zt-context-item-danger:hover{background:var(--td-error-color-light,#fff0ed);color:var(--td-error-color,#d54941)}
 .zt-context-head{padding:6px 10px 8px;margin-bottom:2px;border-bottom:1px solid var(--td-component-stroke);color:var(--td-text-color-placeholder);font-size:12px;line-height:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .zt-context-item-current{color:var(--td-text-color-placeholder);cursor:default}
 .zt-context-check{margin-left:auto;font-size:11px;color:var(--td-text-color-placeholder)}
@@ -20967,6 +22501,254 @@ body[data-ds-dark-theme] .zt-root .zt-assign-toast-head{color:#f0d9a8}
 .zt-tree::-webkit-scrollbar-thumb,.zt-table-wrap::-webkit-scrollbar-thumb,.zt-chat::-webkit-scrollbar-thumb,.zt-input::-webkit-scrollbar-thumb{background:var(--td-scrollbar-color);border-radius:11px}
 .zt-tree::-webkit-scrollbar-thumb:hover,.zt-table-wrap::-webkit-scrollbar-thumb:hover,.zt-chat::-webkit-scrollbar-thumb:hover,.zt-input::-webkit-scrollbar-thumb:hover{background:var(--td-scrollbar-hover-color)}
 .zt-tree::-webkit-scrollbar-track,.zt-table-wrap::-webkit-scrollbar-track,.zt-chat::-webkit-scrollbar-track,.zt-input::-webkit-scrollbar-track{background:transparent}
+.zt-main-board{overflow:auto;overflow-x:hidden;scrollbar-gutter:stable;background:#f5f6f8;--zt-board-project:#3b7ff6;--zt-board-product:#18a884;--zt-board-bug:#d54941;--zt-board-track:#e9edf5}
+.zt-main-board .zt-main-head,.zt-main-board .zt-table-wrap,.zt-main-board .zt-main-dragstrip{display:none}
+body[data-ds-dark-theme] .zt-main-board{background:var(--td-bg-color-page);--zt-board-project:#6aa2ff;--zt-board-product:#3ecf9a;--zt-board-bug:#e06b70;--zt-board-track:#343434}
+.zt-board{padding:20px 24px 32px}
+.zt-board-inner{max-width:1480px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+.zt-board-header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin:-20px -24px 0;padding:20px 24px 0;-webkit-app-region:drag;user-select:none}
+.zt-board-header .zt-icon-btn{-webkit-app-region:no-drag}
+.zt-board-title{margin:0;font-size:20px;line-height:28px;font-weight:600;color:var(--td-text-color-primary)}
+.zt-board-sub{margin-top:4px;font-size:12px;line-height:18px;color:var(--td-text-color-placeholder)}
+.zt-board-error{padding:10px 12px;border-radius:8px;background:var(--td-error-color-light);color:var(--td-error-color);font-size:12px;line-height:18px}
+.zt-board-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.zt-board-kpi{display:flex;align-items:center;gap:14px;min-width:0;padding:16px;border:1px solid var(--td-component-stroke);border-radius:12px;background:var(--td-bg-color-container)}
+.zt-board-ring{display:flex;align-items:center;justify-content:center;width:64px;height:64px;flex:0 0 64px;border-radius:50%}
+.zt-board-ring>span{display:flex;align-items:center;justify-content:center;width:48px;height:48px;border-radius:50%;background:var(--td-bg-color-container);color:var(--td-text-color-secondary);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
+.zt-board-kpi-body{min-width:0}
+.zt-board-kpi-label{font-size:12px;line-height:18px;color:var(--td-text-color-secondary)}
+.zt-board-kpi-value{margin-top:2px;font-size:12px;line-height:26px;color:var(--td-text-color-secondary);white-space:nowrap}
+.zt-board-kpi-value b{margin-right:4px;font-size:26px;line-height:24px;font-weight:600;color:var(--td-text-color-primary);font-variant-numeric:tabular-nums}
+.zt-board-kpi-sub{margin-top:2px;font-size:11px;line-height:16px;color:var(--td-text-color-placeholder)}
+.zt-board-totals{display:flex;flex-wrap:wrap;gap:8px}
+.zt-board-total{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 10px;border-radius:999px;background:var(--td-bg-color-secondarycontainer);color:var(--td-text-color-secondary);font-size:12px;white-space:nowrap}
+.zt-board-total b{color:var(--td-text-color-primary);font-variant-numeric:tabular-nums}
+.zt-board-tabs{display:flex;align-items:center;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--td-component-stroke)}
+.zt-board-tab{display:inline-flex;align-items:center;gap:5px;height:36px;padding:0 12px;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;background:transparent;color:var(--td-text-color-secondary);font-size:13px;line-height:20px;cursor:pointer;font-family:inherit}
+.zt-board-tab:hover{color:var(--td-brand-color)}
+.zt-board-tab:focus-visible{outline:2px solid var(--td-brand-color-focus);outline-offset:-2px;border-radius:4px}
+.zt-board-tab-active{color:var(--td-brand-color);border-bottom-color:var(--td-brand-color);font-weight:600}
+.zt-board-tab-count{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:var(--td-bg-color-secondarycontainer);color:var(--td-text-color-placeholder);font-size:10px;line-height:18px;font-weight:500;font-variant-numeric:tabular-nums}
+.zt-board-tab-active .zt-board-tab-count{background:var(--td-brand-color-light);color:var(--td-brand-color)}
+.zt-board-section{display:flex;flex-direction:column;gap:10px}
+.zt-board-section-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.zt-board-section-title{display:flex;align-items:center;gap:8px;font-size:14px;line-height:20px;font-weight:600;color:var(--td-text-color-primary)}
+.zt-board-section-dot{width:8px;height:8px;flex:0 0 auto;border-radius:50%;background:var(--zt-board-project)}
+.zt-board-section-dot-product{background:var(--zt-board-product)}
+.zt-board-section-count{font-size:12px;line-height:18px;color:var(--td-text-color-placeholder);white-space:nowrap}
+.zt-board-section-empty{padding:22px 16px;border:1px dashed var(--td-component-stroke);border-radius:12px;text-align:center;color:var(--td-text-color-placeholder);font-size:12px}
+.zt-board-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:16px;align-items:start}
+.zt-board-card{min-width:0;overflow:hidden;border:1px solid var(--td-component-stroke);border-radius:14px;background:var(--td-bg-color-container);transition:border-color .15s,box-shadow .15s}
+.zt-board-card:hover{border-color:var(--td-brand-color);box-shadow:var(--td-shadow-1)}
+.zt-board-card-inactive .zt-board-card-head{opacity:.78}
+.zt-board-card-head{padding:18px 18px 16px;cursor:pointer;outline:none}
+.zt-board-card-head:focus-visible{box-shadow:inset 0 0 0 2px var(--td-brand-color-focus)}
+.zt-board-card-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;min-width:0}
+.zt-board-card-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px;line-height:22px;font-weight:600;color:var(--td-text-color-primary)}
+.zt-board-card-meta{display:flex;align-items:center;gap:6px;margin-top:8px;overflow:hidden;font-size:13px;line-height:19px;color:var(--td-text-color-secondary);white-space:nowrap}
+.zt-board-card-meta b{color:var(--td-text-color-primary);font-weight:500}
+.zt-board-meta-dot{color:var(--td-text-color-placeholder)}
+.zt-board-current{display:flex;align-items:center;gap:6px;min-width:0;margin-top:8px;font-size:13px;line-height:19px}
+.zt-board-current-label{flex:0 0 auto;color:var(--td-text-color-placeholder)}
+.zt-board-current-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--td-text-color-primary);font-weight:500}
+.zt-board-current-none .zt-board-current-name{color:var(--td-text-color-placeholder);font-weight:400}
+.zt-board-feishu-link{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;margin-left:auto;height:26px;padding:0 11px;border-radius:999px;background:var(--td-brand-color-light);color:var(--td-brand-color);font-size:13px;line-height:26px;font-weight:500;text-decoration:none;white-space:nowrap}
+.zt-board-feishu-link:hover{background:var(--td-brand-color);color:#fff}
+.zt-board-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:18px}
+.zt-board-stat{min-width:0}
+.zt-board-stat-head{display:flex;align-items:baseline;justify-content:space-between;gap:6px;font-size:12px;line-height:18px;color:var(--td-text-color-secondary);white-space:nowrap}
+.zt-board-stat-label{overflow:hidden;text-overflow:ellipsis}
+.zt-board-stat-value{font-variant-numeric:tabular-nums}
+.zt-board-stat-value b{font-size:17px;font-weight:600;color:var(--td-text-color-primary)}
+.zt-board-stat-value em{margin-left:3px;font-style:normal;color:var(--td-text-color-placeholder)}
+.zt-board-bar{height:6px;margin-top:8px;overflow:hidden;border-radius:999px;background:var(--zt-board-track)}
+.zt-board-bar>span{display:block;height:100%;border-radius:999px;background:var(--zt-board-project)}
+.zt-board-stat-bug .zt-board-bar>span{background:var(--zt-board-bug)}
+.zt-board-expand{display:flex;align-items:center;justify-content:center;gap:4px;margin-top:16px;padding-top:12px;border-top:1px solid var(--td-component-stroke);font-size:12px;line-height:18px;color:var(--td-brand-color)}
+.zt-board-iters{display:flex;flex-direction:column;gap:4px;padding:8px;border-top:1px solid var(--td-component-stroke);background:var(--td-bg-color-secondarycontainer)}
+.zt-board-iter{display:flex;align-items:center;justify-content:space-between;gap:6px 10px;flex-wrap:wrap;width:100%;padding:10px 12px;border:0;border-radius:9px;background:transparent;color:inherit;text-align:left;cursor:pointer;font:inherit}
+.zt-board-iter:hover{background:var(--td-bg-color-container)}
+.zt-board-iter:focus-visible{outline:2px solid var(--td-brand-color-focus);outline-offset:1px}
+.zt-board-iter-main{display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 130px}
+.zt-board-iter-dot{width:7px;height:7px;flex:0 0 auto;border-radius:50%;background:var(--td-text-color-placeholder)}
+.zt-board-iter-dot-doing{background:var(--td-brand-color)}
+.zt-board-iter-dot-wait{background:var(--td-text-color-placeholder)}
+.zt-board-iter-dot-suspended{background:var(--td-warning-color)}
+.zt-board-iter-dot-closed{background:var(--td-success-color)}
+.zt-board-iter-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;line-height:19px;font-weight:500;color:var(--td-text-color-primary)}
+.zt-board-iter-now{flex:0 0 auto;padding:0 5px;border-radius:999px;background:var(--td-brand-color-light);color:var(--td-brand-color);font-size:10px;line-height:16px;white-space:nowrap}
+.zt-board-iter-delayed{flex:0 0 auto;padding:0 5px;border-radius:999px;background:var(--td-error-color-light);color:var(--td-error-color);font-size:10px;line-height:16px;white-space:nowrap}
+.zt-board-iter-side{display:flex;align-items:center;gap:6px;flex:0 0 auto;color:var(--td-text-color-placeholder);font-size:11px;line-height:16px;white-space:nowrap}
+.zt-board-iters-empty{padding:10px 8px;text-align:center;font-size:12px;color:var(--td-text-color-placeholder)}
+.zt-board-empty{padding:48px 16px;text-align:center;font-size:13px;color:var(--td-text-color-placeholder)}
+.zt-board-pill{display:inline-flex;align-items:center;flex:0 0 auto;height:20px;padding:0 8px;border-radius:999px;font-size:11px;line-height:20px;font-weight:500;white-space:nowrap}
+.zt-board-pill-doing{background:var(--td-brand-color-light);color:var(--td-brand-color)}
+.zt-board-pill-wait{background:var(--td-bg-color-secondarycontainer);color:var(--td-text-color-secondary)}
+.zt-board-pill-suspended{background:var(--td-warning-color-light);color:var(--td-warning-color)}
+.zt-board-pill-closed,.zt-board-pill-other{background:var(--td-bg-color-secondarycontainer);color:var(--td-text-color-placeholder)}
+.zt-board-status{display:inline-flex;align-items:center;gap:6px;flex:0 0 auto;font-size:12px;line-height:18px;font-weight:500;white-space:nowrap;color:var(--td-text-color-secondary)}
+.zt-board-status-dot{flex:0 0 auto;width:8px;height:8px;border-radius:50%;background:var(--td-text-color-placeholder)}
+.zt-board-status-doing .zt-board-status-dot{background:var(--td-success-color)}
+.zt-board-status-wait .zt-board-status-dot{background:var(--td-text-color-placeholder)}
+.zt-board-status-suspended .zt-board-status-dot{background:var(--td-warning-color)}
+.zt-board-status-closed .zt-board-status-dot,.zt-board-status-other .zt-board-status-dot{background:var(--td-text-color-placeholder)}
+@media (max-width: 760px){.zt-board{padding:14px}.zt-board-kpis{grid-template-columns:1fr}.zt-board-grid{grid-template-columns:1fr}}
+.zt-main-members{overflow:auto;overflow-x:hidden;scrollbar-gutter:stable;background:#f5f6f8;--zt-member-track:#e9edf5}
+.zt-main-members .zt-main-head,.zt-main-members .zt-table-wrap,.zt-main-members .zt-main-dragstrip{display:none}
+body[data-ds-dark-theme] .zt-main-members{background:var(--td-bg-color-page);--zt-member-track:#343434}
+.zt-member-board{padding:20px 24px 32px}
+.zt-member-restricted{padding:64px 20px;text-align:center;font-size:13px;line-height:20px;color:var(--td-text-color-secondary)}
+.zt-member-layout{display:grid;grid-template-columns:240px minmax(0,1fr);gap:16px;align-items:start}
+.zt-member-sidebar{position:sticky;top:12px;display:flex;flex-direction:column;gap:10px;max-height:calc(100vh - 40px);padding:12px;border:1px solid var(--td-component-stroke);border-radius:12px;background:var(--td-bg-color-container);box-sizing:border-box}
+.zt-member-sidebar-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.zt-member-sidebar-title{font-size:13px;line-height:20px;font-weight:600;color:var(--td-text-color-primary)}
+.zt-member-search{width:100%;box-sizing:border-box;height:32px;padding:0 10px;border:1px solid var(--td-component-border);border-radius:8px;background:var(--td-bg-color-container);color:var(--td-text-color-primary);font:inherit;font-size:12px;line-height:18px;outline:none}
+.zt-member-search:focus{border-color:var(--td-brand-color);box-shadow:0 0 0 2px var(--td-brand-color-light)}
+.zt-member-dept-list{display:flex;flex-direction:column;gap:14px;overflow:auto;min-height:0;padding-right:2px}
+.zt-member-dept{display:flex;flex-direction:column;gap:4px}
+.zt-member-dept-head{display:flex;align-items:center;gap:6px;width:100%;box-sizing:border-box;padding:6px 8px;border:0;border-radius:8px;background:var(--td-bg-color-secondarycontainer);font:inherit;font-size:13px;line-height:20px;font-weight:600;color:var(--td-text-color-primary);text-align:left;cursor:pointer}
+.zt-member-dept-head:hover{color:var(--td-brand-color)}
+.zt-member-dept-head:focus-visible{outline:2px solid var(--td-brand-color-focus);outline-offset:1px}
+.zt-member-dept-caret{display:inline-flex;align-items:center;flex:0 0 auto;color:var(--td-text-color-placeholder)}
+.zt-member-dept-name{min-width:0;flex:1 1 auto;font-weight:600;color:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.zt-member-dept-count{flex:0 0 auto;padding:0 6px;border-radius:999px;background:var(--td-bg-color-container);font-size:11px;line-height:18px;font-weight:500;color:var(--td-text-color-secondary);font-variant-numeric:tabular-nums}
+.zt-member-dept-items{display:flex;flex-direction:column;gap:2px}
+.zt-member-nav-item{display:flex;align-items:center;gap:8px;width:100%;min-height:34px;padding:0 10px;border:0;border-radius:8px;background:transparent;color:var(--td-text-color-primary);font:inherit;font-size:13px;line-height:20px;text-align:left;cursor:pointer}
+.zt-member-nav-item:hover{background:var(--td-bg-color-secondarycontainer);color:var(--td-text-color-primary)}
+.zt-member-nav-item-active{background:var(--td-brand-color-light);color:var(--td-brand-color);font-weight:600}
+.zt-member-nav-item:focus-visible{outline:2px solid var(--td-brand-color-focus);outline-offset:1px}
+.zt-member-nav-dot{width:7px;height:7px;flex:0 0 7px;border-radius:50%;background:var(--zt-member-accent)}
+.zt-member-nav-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.zt-member-nav-role{margin-left:auto;flex:0 0 auto;max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:16px;font-weight:400;color:var(--td-text-color-placeholder)}
+.zt-member-sidebar-empty{padding:16px 4px;text-align:center;font-size:12px;line-height:18px;color:var(--td-text-color-placeholder)}
+.zt-member-content{display:flex;flex-direction:column;gap:16px;min-width:0}
+@media (max-width: 900px){.zt-member-layout{grid-template-columns:1fr}.zt-member-sidebar{position:static;max-height:320px}}
+@media (max-width: 1100px){.zt-member-hero-eval{grid-template-columns:1fr}.zt-member-radar-wrap{max-width:320px;margin:0 auto}}
+.zt-member-hero{display:flex;flex-direction:column;align-items:stretch;gap:14px;padding:14px 16px;border:1px solid var(--td-component-stroke);border-radius:12px;background:var(--td-bg-color-container)}
+.zt-member-hero-head{display:flex;align-items:center;gap:12px;min-width:0}
+.zt-member-hero-avatar{position:relative;display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;flex:0 0 64px;overflow:hidden;border-radius:50%;background:var(--zt-member-accent);color:#fff;font-size:26px;line-height:1;font-weight:600}
+.zt-member-hero-avatar-fallback{display:inline-flex;align-items:center;justify-content:center;width:100%;height:100%}
+.zt-member-hero-avatar.has-img .zt-member-hero-avatar-fallback{display:none}
+.zt-member-hero-avatar-img{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover;background:var(--td-bg-color-secondarycontainer)}
+.zt-member-hero-body{min-width:0;display:flex;flex-direction:column;gap:5px}
+.zt-member-hero-rating{display:inline-flex;align-items:center;gap:2px;margin-left:auto;flex:0 0 auto;padding:4px 9px;border-radius:999px;background:var(--td-bg-color-secondarycontainer);font-size:16px;line-height:1;letter-spacing:1px}
+.zt-member-hero-rating-star{opacity:.22;filter:grayscale(1)}
+.zt-member-hero-rating-star.is-on{opacity:1;filter:none}
+.zt-member-hero-title{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+.zt-member-hero-name{font-size:16px;line-height:22px;font-weight:600;color:var(--td-text-color-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.zt-member-hero-role{display:inline-flex;align-items:center;padding:2px 9px;border-radius:999px;background:rgba(24,168,132,.12);color:#0a8f6a;font-size:12px;line-height:18px;font-weight:500;white-space:nowrap}
+body[data-ds-dark-theme] .zt-root .zt-member-hero-role{background:rgba(24,168,132,.18);color:#4fd1a5}
+.zt-member-hero-eval{display:grid;grid-template-columns:minmax(220px,320px) minmax(0,1fr);gap:18px;align-items:center;padding-top:14px;border-top:1px solid var(--td-component-stroke)}
+.zt-member-radar-wrap{min-width:0}
+.zt-member-radar{display:block;width:100%;max-width:320px;height:auto;margin:0 auto;overflow:visible}
+.zt-member-radar-ring{fill:none;stroke:var(--td-component-stroke);stroke-width:1}
+.zt-member-radar-axis{stroke:var(--td-component-stroke);stroke-width:1}
+.zt-member-radar-area{fill:rgba(59,127,246,.18);stroke:var(--td-brand-color);stroke-width:2;stroke-linejoin:round}
+.zt-member-radar-dot{fill:var(--td-brand-color);stroke:var(--td-bg-color-container);stroke-width:1.5}
+.zt-member-radar-label{fill:var(--td-text-color-secondary);font-size:11px;font-weight:500}
+.zt-member-eval-summary{display:flex;flex-direction:column;gap:14px;min-width:0;padding-left:22px;border-left:1px solid var(--td-component-stroke)}
+.zt-member-eval-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.zt-member-eval-total{display:flex;align-items:baseline;gap:6px;color:var(--td-text-color-secondary);font-size:12px;line-height:18px}
+.zt-member-eval-total b{font-size:34px;line-height:1;font-weight:700;color:var(--td-text-color-primary);font-variant-numeric:tabular-nums}
+.zt-member-eval-total-unit{font-size:12px;color:var(--td-text-color-placeholder)}
+.zt-member-eval-grade{display:inline-flex;align-items:center;font-size:12px;line-height:20px;font-weight:600;color:var(--td-text-color-secondary)}
+.zt-member-eval-grade[data-tone=excellent]{color:#0a8f6a}
+.zt-member-eval-grade[data-tone=good]{color:var(--td-brand-color)}
+.zt-member-eval-grade[data-tone=watch]{color:#c47b16}
+.zt-member-eval-dims{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 24px}
+.zt-member-eval-dim{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 0;border-radius:0;background:transparent;font-size:12px;line-height:18px}
+.zt-member-eval-dim-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--td-text-color-secondary)}
+.zt-member-eval-dim-score{color:var(--td-text-color-primary);font-variant-numeric:tabular-nums}
+.zt-member-eval-dim-score[data-tone=excellent]{color:#0a8f6a}
+.zt-member-eval-dim-score[data-tone=good]{color:var(--td-brand-color)}
+.zt-member-eval-dim-score[data-tone=watch]{color:#c47b16}
+.zt-member-eval-notes{display:flex;flex-direction:column;gap:8px;padding-top:12px;border-top:1px solid var(--td-component-stroke);font-size:12px;line-height:19px;color:var(--td-text-color-secondary)}
+.zt-member-eval-note{display:flex;align-items:flex-start;gap:8px;min-width:0}
+.zt-member-eval-note-tag{flex:0 0 auto;padding:1px 7px;border-radius:999px;background:rgba(59,127,246,.10);color:var(--td-brand-color);font-size:11px;line-height:17px;font-weight:600;white-space:nowrap}
+.zt-member-eval-note-good .zt-member-eval-note-tag{background:rgba(24,168,132,.12);color:#0a8f6a}
+.zt-member-eval-note-text{min-width:0;color:var(--td-text-color-primary)}
+.zt-member-eval-note-advice .zt-member-eval-note-text{color:var(--td-text-color-secondary)}
+body[data-ds-dark-theme] .zt-member-eval-note-good .zt-member-eval-note-tag{background:rgba(24,168,132,.18);color:#4fd1a5}
+.zt-member-hero-certs{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;line-height:18px}
+.zt-member-hero-certs-label{color:var(--td-text-color-placeholder);white-space:nowrap}
+.zt-member-cert{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:999px;background:var(--td-bg-color-secondarycontainer);color:var(--td-text-color-placeholder);line-height:18px;white-space:nowrap}
+.zt-member-cert.is-granted{background:rgba(24,168,132,.12);color:#0a8f6a}
+.zt-member-cert-mark{font-size:11px;line-height:1}
+.zt-member-cert-name{font-size:12px}
+.zt-member-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
+.zt-member-kpi{display:flex;align-items:center;gap:12px;min-width:0;padding:14px;border:1px solid var(--td-component-stroke);border-radius:12px;background:var(--td-bg-color-container);--zt-member-accent:#3b7ff6;cursor:pointer;font:inherit;text-align:left}
+.zt-member-kpi:hover{border-color:var(--td-brand-color)}
+.zt-member-kpi:focus-visible{outline:2px solid var(--td-brand-color-focus);outline-offset:1px}
+.zt-member-kpi-plain .zt-member-kpi-icon{display:inline-flex;align-items:center;justify-content:center;width:42px;height:42px;flex:0 0 42px;border-radius:10px;background:var(--td-bg-color-secondarycontainer);color:var(--td-brand-color)}
+.zt-member-kpi-body{min-width:0}
+.zt-member-kpi-label{font-size:12px;line-height:18px;color:var(--td-text-color-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.zt-member-kpi-value{margin-top:2px;font-size:12px;line-height:26px;color:var(--td-text-color-secondary);white-space:nowrap}
+.zt-member-kpi-value b{margin-right:4px;font-size:24px;line-height:24px;font-weight:600;color:var(--td-text-color-primary);font-variant-numeric:tabular-nums}
+.zt-member-kpi-sub{margin-top:2px;font-size:11px;line-height:16px;color:var(--td-text-color-placeholder);white-space:nowrap}
+.zt-member-ring{display:flex;align-items:center;justify-content:center;width:54px;height:54px;flex:0 0 54px;border-radius:50%}
+.zt-member-ring>span{display:flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:50%;background:var(--td-bg-color-container);color:var(--td-text-color-secondary);font-size:11px;line-height:1;font-weight:600;font-variant-numeric:tabular-nums}
+
+.zt-member-detail-modal{width:760px;max-width:100%}
+.zt-member-detail-body{padding-top:12px}
+.zt-member-detail-summary{display:flex;flex-wrap:wrap;gap:12px;font-size:12px;line-height:18px;color:var(--td-text-color-secondary)}
+.zt-member-detail-filters{display:flex;gap:6px;margin:12px 0}
+.zt-member-detail-filter{height:26px;padding:0 10px;border:1px solid var(--td-component-border);border-radius:999px;background:transparent;color:var(--td-text-color-secondary);font:inherit;font-size:12px;line-height:24px;cursor:pointer}
+.zt-member-detail-filter:hover{border-color:var(--td-brand-color);color:var(--td-brand-color)}
+.zt-member-detail-filter-active{border-color:var(--td-brand-color);background:var(--td-brand-color-light);color:var(--td-brand-color);font-weight:500}
+.zt-member-detail-list{display:flex;flex-direction:column;gap:8px;max-height:min(60vh,560px);overflow:auto;padding-right:2px}
+.zt-member-detail-item{padding:10px 12px;border:1px solid var(--td-component-stroke);border-radius:10px;background:var(--td-bg-color-container)}
+.zt-member-detail-top{display:flex;align-items:flex-start;gap:8px}
+.zt-member-detail-id{flex:0 0 auto;font-size:11px;line-height:20px;color:var(--td-text-color-placeholder);font-variant-numeric:tabular-nums}
+.zt-member-detail-title{flex:1;min-width:0;font-size:13px;line-height:20px;font-weight:500;color:var(--td-text-color-primary);text-decoration:none;overflow-wrap:anywhere}
+a.zt-member-detail-title:hover{color:var(--td-brand-color);text-decoration:underline}
+.zt-member-detail-status{display:inline-flex;align-items:center;flex:0 0 auto;min-height:20px;padding:0 8px;border-radius:999px;background:var(--td-bg-color-secondarycontainer);color:var(--td-text-color-secondary);font-size:11px;line-height:20px;white-space:nowrap}
+.zt-member-detail-status-doing{background:var(--td-brand-color-light);color:var(--td-brand-color)}
+.zt-member-detail-status-closed{color:var(--td-text-color-placeholder)}
+.zt-member-detail-status-suspended{background:var(--td-warning-color-light);color:var(--td-warning-color)}
+.zt-member-detail-meta{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:6px;font-size:11px;line-height:17px;color:var(--td-text-color-secondary)}
+.zt-member-chart{padding:14px 16px;border:1px solid var(--td-component-stroke);border-radius:12px;background:var(--td-bg-color-container)}
+.zt-member-chart-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+.zt-member-chart-title{font-size:13px;line-height:20px;font-weight:600;color:var(--td-text-color-primary)}
+.zt-member-chart-hint{font-size:11px;line-height:16px;color:var(--td-text-color-placeholder)}
+.zt-member-bars{display:flex;flex-direction:column;gap:10px}
+.zt-member-bar-row{display:grid;grid-template-columns:minmax(64px,84px) minmax(80px,1fr) 76px 40px;align-items:center;gap:10px;font-size:12px;line-height:18px}
+.zt-member-bar-label{color:var(--td-text-color-secondary);white-space:nowrap}
+.zt-member-bar-track{height:8px;overflow:hidden;border-radius:999px;background:var(--zt-member-track)}
+.zt-member-bar-track>span{display:block;height:100%;border-radius:999px;background:var(--zt-member-accent)}
+.zt-member-bar-value{text-align:right;color:var(--td-text-color-primary);font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap}
+.zt-member-bar-percent{text-align:right;color:var(--td-text-color-placeholder);font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.zt-member-panels{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;align-items:start}
+.zt-member-panel{min-width:0;padding:14px 16px;border:1px solid var(--td-component-stroke);border-radius:12px;background:var(--td-bg-color-container)}
+.zt-member-managed{padding:14px 16px;border:1px solid var(--td-component-stroke);border-radius:12px;background:var(--td-bg-color-container)}
+.zt-member-managed-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.zt-member-managed-title{font-size:13px;line-height:20px;font-weight:600;color:var(--td-text-color-primary)}
+.zt-member-managed-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
+.zt-member-managed-card{min-width:0;padding:6px 2px;border:0;border-radius:0;background:transparent}
+.zt-member-managed-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.zt-member-managed-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;line-height:20px;font-weight:600;color:var(--td-text-color-primary)}
+.zt-member-managed-pill{display:inline-flex;align-items:center;flex:0 0 auto;height:20px;padding:0 8px;border-radius:999px;font-size:11px;line-height:20px;font-weight:500;white-space:nowrap;background:transparent;color:var(--td-text-color-secondary)}
+.zt-member-managed-pill-doing{background:var(--td-brand-color-light);color:var(--td-brand-color)}
+.zt-member-managed-pill-closed{color:var(--td-text-color-placeholder)}
+.zt-member-managed-pill-suspended{background:var(--td-warning-color-light);color:var(--td-warning-color)}
+.zt-member-panel-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;font-size:13px;line-height:20px;font-weight:600;color:var(--td-text-color-primary)}
+.zt-member-records-wrap{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
+.zt-member-record-list{display:flex;flex-direction:column;gap:8px}
+.zt-member-record{display:flex;align-items:center;gap:10px;min-width:0;padding:5px 2px;border:0;border-radius:0;background:transparent;font-size:12px;line-height:18px}
+.zt-member-record-date{flex:0 0 auto;color:var(--td-text-color-placeholder);font-variant-numeric:tabular-nums;white-space:nowrap}
+.zt-member-record-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--td-text-color-primary)}
+.zt-member-panel-count{font-size:11px;line-height:16px;color:var(--td-text-color-placeholder);font-weight:400}
+.zt-member-panel-empty{padding:18px 8px;text-align:center;font-size:12px;line-height:18px;color:var(--td-text-color-placeholder)}
+.zt-member-chips{display:flex;flex-wrap:wrap;gap:6px}
+.zt-member-chip{display:inline-flex;align-items:center;gap:5px;max-width:100%;min-height:26px;padding:3px 8px;border-radius:8px;background:transparent;color:var(--td-text-color-secondary);font-size:11px;line-height:18px}
+.zt-member-chip-dot{display:inline-block;width:7px;height:7px;flex:0 0 7px;border-radius:50%;background:var(--td-text-color-placeholder)}
+.zt-member-chip-dot-doing{background:var(--td-brand-color)}
+.zt-member-chip-dot-wait{background:var(--td-text-color-placeholder)}
+.zt-member-chip-dot-suspended{background:var(--td-warning-color)}
+.zt-member-chip-dot-closed{background:var(--td-success-color)}
+.zt-member-chip-dot-other{background:var(--td-text-color-placeholder)}
+.zt-member-chip-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--td-text-color-primary)}
+.zt-member-chip-status{flex:0 0 auto;font-style:normal;color:var(--td-text-color-placeholder);font-size:10px}
+@media (max-width: 760px){.zt-member-board{padding:14px}.zt-member-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.zt-member-panels{grid-template-columns:1fr}.zt-member-managed-list{grid-template-columns:1fr}.zt-member-records-wrap{grid-template-columns:1fr}.zt-member-bar-row{grid-template-columns:56px minmax(60px,1fr) 60px 34px;gap:6px}}
 `;
 
     const TODAY_REMINDER_CSS = `

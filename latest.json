@@ -1,7 +1,7 @@
 {
-  "version": "0.2.49",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.49.zip",
-  "notes": "移除版本更新后的内容提示弹窗。",
-  "sha256": "d99e07e5cb228445a06752ff0245dd844916833751db952eba410569c4bfc65a",
-  "size": 897046
+  "version": "0.2.50",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.50.zip",
+  "notes": "新增 BI 与成员看板，支持任务右键删除和新建后立即刷新，修复 BUG/测试单/测试报告同步；脱敏移除真实域名、账号示例与默认成员评级。",
+  "sha256": "9ad93e3e46497b57a8e22e2df31e4ad7f20bc021b4a7ce891b22ba2649974a3f",
+  "size": 927120
 }

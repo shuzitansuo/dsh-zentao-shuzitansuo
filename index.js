@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { ZenTaoClient } from './lib/zentao.js';
+import { buildMemberBoard } from './lib/member-board.js';
 import { createChatEngine } from './lib/chat.js';
 import { createZenTaoTools } from './lib/tools.js';
 import { createZenTaoCliTool } from './lib/cli-tools.js';
@@ -20,7 +21,7 @@ import { createZenTaoApi } from './lib/zentao-api.js';
 import { parseDocument } from './lib/doc.js';
 import { checkForUpdate, applyUpdate, applyUpdateBuffer, currentVersion } from './lib/update.js';
 import { createDeepSeekLlm } from './lib/deepseek.js';
-import { loadSettings, saveSettings, loadProjectEmojis, saveProjectEmojis } from './lib/settings.js';
+import { loadSettings, saveSettings, loadProjectEmojis, saveProjectEmojis, loadMemberCertifications } from './lib/settings.js';
 import { buildTeamTasksXlsx } from './lib/xlsx.js';
 import { buildCalendarFeed } from './lib/calendar.js';
 import { createCalDavClient } from './lib/caldav.js';
@@ -866,6 +867,7 @@ export function apply(ctx, config = {}) {
   };
   // 重启后不要从零重算：把重接口的缓存落盘，启动时先加载（随后后台刷新）。
   const CACHE_SNAPSHOT_FILE = path.join(stateDirPath, 'cache-snapshot.json');
+  const ITEMS_CACHE_PREFIX = 'items:v2:';
   const SNAPSHOT_KEYS = new Set([
     'dashboard',
     'my-tasks',
@@ -877,7 +879,7 @@ export function apply(ctx, config = {}) {
     'iterations',
   ]);
   const itemsRefreshing = new Set();
-  const isSnapshotKey = (key) => SNAPSHOT_KEYS.has(String(key)) || String(key).startsWith('team-brief:') || String(key).startsWith('items:');
+  const isSnapshotKey = (key) => SNAPSHOT_KEYS.has(String(key)) || String(key).startsWith('team-brief:') || String(key).startsWith(ITEMS_CACHE_PREFIX);
   const loadCacheSnapshot = () => {
     try {
       const raw = JSON.parse(fsSync.readFileSync(CACHE_SNAPSHOT_FILE, 'utf8'));
@@ -889,6 +891,7 @@ export function apply(ctx, config = {}) {
         // 否则重启后会一直显示空数据（迭代列表/项目树加载不出来就是它）。
         if (Array.isArray(entry.value) && !entry.value.length) continue;
         if (entry.value && typeof entry.value === 'object' && Array.isArray(entry.value.iterations) && !entry.value.iterations.length) continue;
+        if (key === 'team-bugs' && entry.value && Number(entry.value.schema) < 3) continue;
         cache.set(key, { at: Number(entry.at) || 0, value: entry.value });
         loaded += 1;
       }
@@ -1464,7 +1467,7 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
         bug: () => client.bugs(executionId),
         task: () => client.tasks(executionId),
         testtask: () => client.testTasks(executionId),
-        report: () => client.testReports(executionId),
+        report: () => client.testReports(executionId, fresh),
       };
       const load = loaders[type];
       // 最快路径：团队聚合缓存里已经有这个迭代的数据，直接切一刀返回，不再打禅道。
@@ -1511,7 +1514,7 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
       }
       // 22.x 单请求 0.2–6 秒，这几种列表缓存长一点：默认 10 分钟，手动刷新走 fresh=1。
       const ttl = 10 * 60 * 1000;
-      const key = `items:${type}:${executionId}`;
+      const key = `${ITEMS_CACHE_PREFIX}${type}:${executionId}`;
       if (!fresh) {
         const hit = cache.get(key);
         if (hit) {
@@ -1779,6 +1782,138 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
         const reason = await client.upstreamReason().catch(() => '');
         return json(res, 200, { ok: false, error: reason || error?.message || String(error) });
       }
+    }
+
+    if (method === 'GET' && path === 'member-board') {
+      const fresh = url.searchParams.get('fresh') === '1';
+      try {
+        // 成员看板仅高层管理可见；非高层直接返回受限结果，不聚合成员数据。
+        const briefHit = cache.get(briefCacheKey());
+        const brief = fresh
+          ? await refreshTeamBrief()
+          : briefHit && briefHit.value
+            ? briefHit.value
+            : await refreshTeamBrief();
+        if (!brief || brief.isTop !== true) {
+          return json(res, 200, {
+            ok: true,
+            restricted: true,
+            members: [],
+            totals: { members: 0, projects: 0, iterations: 0 },
+          });
+        }
+        const loadTasks = async () => {
+          if (fresh) return (await refreshTeamTasks(true)) || { tasks: [], members: [] };
+          const hit = cache.get('team-tasks');
+          if (hit && hit.value) return hit.value;
+          return (await refreshTeamTasks()) || { tasks: [], members: [] };
+        };
+        const loadStories = async () => {
+          if (fresh) {
+            if (storiesRefreshing) await storiesRefreshing;
+            dropStoryCounts();
+            if (typeof client.clearStoriesCache === 'function') client.clearStoriesCache();
+            return (await refreshTeamStories()) || { stories: [], members: [] };
+          }
+          const hit = cache.get('team-stories');
+          if (hit && hit.value) return hit.value;
+          return (await refreshTeamStories()) || { stories: [], members: [] };
+        };
+        const loadBugs = async () => {
+          if (fresh) {
+            const data = await client.refreshTeamBugs(true);
+            setSafeCache('team-bugs', data);
+            return data;
+          }
+          const hit = cache.get('team-bugs');
+          if (hit && hit.value) return hit.value;
+          const data = await client.teamBugs();
+          setSafeCache('team-bugs', data);
+          return data;
+        };
+        const loadIterations = async () => {
+          if (!fresh) {
+            const hit = cache.get('team-iterations-quick') || cache.get('team-iterations');
+            if (hit && hit.value) return hit.value;
+          }
+          const data = await client.teamIterations({ counts: false });
+          setSafeCache('team-iterations-quick', data);
+          return data;
+        };
+        const loadProjects = () => client.projects(fresh);
+        const loadRoles = () => client.teamRoles(fresh).catch(() => new Map());
+        const loadDepartments = () => client.teamDepartments(fresh).catch(() => new Map());
+        const [tasksData, storiesData, bugsData, iterationsData, projectsData, rolesData, departmentsData] = await Promise.all([
+          loadTasks(),
+          loadStories(),
+          loadBugs(),
+          loadIterations(),
+          loadProjects(),
+          loadRoles(),
+          loadDepartments(),
+        ]);
+        const certificationsData = loadMemberCertifications();
+        const board = buildMemberBoard({
+          projects: Array.isArray(projectsData) ? projectsData : [],
+          tasks: Array.isArray(tasksData && tasksData.tasks) ? tasksData.tasks : [],
+          members: Array.isArray(tasksData && tasksData.members) ? tasksData.members : [],
+          stories: Array.isArray(storiesData && storiesData.stories) ? storiesData.stories : [],
+          bugs: Array.isArray(bugsData && bugsData.bugs) ? bugsData.bugs : [],
+          iterations: Array.isArray(iterationsData && iterationsData.iterations) ? iterationsData.iterations : [],
+          roles: rolesData,
+          departments: departmentsData,
+          zentaoBaseUrl: client.baseUrl,
+          certifications: certificationsData.certifications,
+          memberCertifications: certificationsData.members,
+          ratings: certificationsData.ratings || {},
+          excluded: certificationsData.excluded || [],
+        });
+        // 浏览器页面受 CSP 限制时不能直接加载禅道域名图片，统一走同源代理。
+        for (const member of Array.isArray(board.members) ? board.members : []) {
+          if (member.avatarUrl && member.account) {
+            member.avatarUrl = '/zentao/api/member-avatar?account=' + encodeURIComponent(member.account);
+          }
+        }
+        return json(res, 200, Object.assign({ ok: true }, board));
+      } catch (error) {
+        return json(res, 200, { ok: false, error: error?.message || String(error) });
+      }
+    }
+
+    if (method === 'GET' && path === 'member-avatar') {
+      const account = String(url.searchParams.get('account') || '').trim().toLowerCase();
+      if (!account) {
+        res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end('missing account');
+        return;
+      }
+      try {
+        const roles = await client.teamRoles(false).catch(() => new Map());
+        const profile = roles.get(account);
+        const avatar = String(profile && typeof profile === 'object' ? profile.avatar || '' : '').trim();
+        if (!avatar || !/^\/data\/upload\/[\w./-]+$/.test(avatar)) {
+          res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+          res.end('avatar not found');
+          return;
+        }
+        const imageRes = await fetch(client.baseUrl + avatar);
+        if (!imageRes.ok) {
+          res.writeHead(imageRes.status, { 'content-type': 'text/plain; charset=utf-8' });
+          res.end('avatar fetch failed');
+          return;
+        }
+        const body = Buffer.from(await imageRes.arrayBuffer());
+        res.writeHead(200, {
+          'content-type': imageRes.headers.get('content-type') || 'image/jpeg',
+          'content-length': body.length,
+          'cache-control': 'public, max-age=3600',
+        });
+        res.end(body);
+      } catch (error) {
+        res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end('avatar unavailable');
+      }
+      return;
     }
 
     if (method === 'GET' && path === 'team-brief') {
@@ -2317,7 +2452,8 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
       const id = Number(url.searchParams.get('id') || 0);
       if (!id) return json(res, 400, { ok: false, error: 'id required' });
       try {
-        const data = await client.taskAssignOptions(id);
+        const executionId = Number(url.searchParams.get('executionId') || 0);
+        const data = await client.taskAssignOptions(id, executionId);
         return json(res, 200, Object.assign({ ok: true }, data));
       } catch (error) {
         return json(res, 200, { ok: false, error: error?.message || String(error) });
@@ -2476,6 +2612,7 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
         invalidate('team-brief');
         invalidate('dashboard');
         invalidate('burn:');
+        invalidate('items:');
         return json(res, 200, Object.assign({ ok: true }, data));
       } catch (error) {
         return json(res, 200, { ok: false, error: error?.message || String(error) });
@@ -2952,7 +3089,9 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
         kind: 'prefix',
         path: ROUTE_PREFIX,
         handler: async (req, res) => {
-          if (req.headers['x-zentao-client'] !== '1') {
+          const gatePath = String(req.url || '').split('?')[0];
+          // 图片由浏览器 <img> 直接加载，无法附带自定义请求头，头像代理单独放行。
+          if (req.headers['x-zentao-client'] !== '1' && gatePath !== ROUTE_PREFIX + '/member-avatar') {
             res.writeHead(403, { 'content-type': 'application/json' });
             res.end('{"ok":false,"error":"forbidden"}');
             return;
