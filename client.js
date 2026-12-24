@@ -2433,6 +2433,7 @@ window.__ModuleLoader__.load({
       const [teamIterations, setTeamIterations] = useState(() => readSnapshotState('dsh-zentao-team-iterations-v1', { iterations: [], loaded: false }));
       const [boardOpen, setBoardOpen] = useState({});
       const [boardStatus, setBoardStatus] = useState('doing');
+      const [boardQuery, setBoardQuery] = useState('');
       const [memberBoard, setMemberBoard] = useState({ data: null, loading: false, error: '', loaded: false });
       const [memberBoardSelected, setMemberBoardSelected] = useState('');
       const [memberBoardQuery, setMemberBoardQuery] = useState('');
@@ -16306,19 +16307,23 @@ window.__ModuleLoader__.load({
           { key: 'closed', label: '已关闭' },
           { key: 'suspended', label: '已挂起' },
         ];
+        const query = boardQuery.trim().toLowerCase();
+        const matchesQuery = (project) =>
+          !query || String(project.name || '').toLowerCase().includes(query);
+        const matchedProjects = projects.filter(matchesQuery);
         const projectTypeGroups = sortedProjects('project');
         const productTypeGroups = sortedProjects('product');
         const typeGroups = [
           {
             key: 'project',
             title: '项目型项目',
-            items: projectTypeGroups.filter((project) => statusKey(project.status) === boardStatus),
+            items: projectTypeGroups.filter((project) => statusKey(project.status) === boardStatus && matchesQuery(project)),
             total: projectTypeGroups.length,
           },
           {
             key: 'product',
             title: '产品型项目',
-            items: productTypeGroups.filter((project) => statusKey(project.status) === boardStatus),
+            items: productTypeGroups.filter((project) => statusKey(project.status) === boardStatus && matchesQuery(project)),
             total: productTypeGroups.length,
           },
         ];
@@ -16633,24 +16638,53 @@ window.__ModuleLoader__.load({
             ),
             h(
               'div',
-              { className: 'zt-board-tabs', role: 'tablist', 'aria-label': '项目状态' },
-              statusTabs.map((tab) => {
-                const active = boardStatus === tab.key;
-                const count = projects.filter((project) => statusKey(project.status) === tab.key).length;
-                return h(
-                  'button',
-                  {
-                    key: tab.key,
-                    type: 'button',
-                    role: 'tab',
-                    'aria-selected': active ? 'true' : 'false',
-                    className: 'zt-board-tab' + (active ? ' zt-board-tab-active' : ''),
-                    onClick: () => setBoardStatus(tab.key),
-                  },
-                  h('span', null, tab.label),
-                  h('span', { className: 'zt-board-tab-count' }, String(count)),
-                );
-              }),
+              { className: 'zt-board-toolbar' },
+              h(
+                'div',
+                { className: 'zt-board-tabs', role: 'tablist', 'aria-label': '项目状态' },
+                statusTabs.map((tab) => {
+                  const active = boardStatus === tab.key;
+                  const count = matchedProjects.filter((project) => statusKey(project.status) === tab.key).length;
+                  return h(
+                    'button',
+                    {
+                      key: tab.key,
+                      type: 'button',
+                      role: 'tab',
+                      'aria-selected': active ? 'true' : 'false',
+                      className: 'zt-board-tab' + (active ? ' zt-board-tab-active' : ''),
+                      onClick: () => setBoardStatus(tab.key),
+                    },
+                    h('span', null, tab.label),
+                    h('span', { className: 'zt-board-tab-count' }, String(count)),
+                  );
+                }),
+              ),
+              h(
+                'label',
+                { className: 'zt-board-search' },
+                h(GlyphIcon, { name: 'search', size: 14 }),
+                h('input', {
+                  type: 'search',
+                  value: boardQuery,
+                  placeholder: '搜索项目名称',
+                  'aria-label': '搜索项目名称',
+                  onChange: (event) => setBoardQuery(event.target.value),
+                }),
+                boardQuery
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'zt-board-search-clear',
+                        title: '清空搜索',
+                        'aria-label': '清空搜索',
+                        onClick: () => setBoardQuery(''),
+                      },
+                      h(GlyphIcon, { name: 'close', size: 12 }),
+                    )
+                  : null,
+              ),
             ),
           );
           typeGroups.forEach((group) => {
@@ -16679,7 +16713,7 @@ window.__ModuleLoader__.load({
                       { className: 'zt-board-grid' },
                       group.items.map((project) => renderProjectCard(project, group.key)),
                     )
-                  : h('div', { className: 'zt-board-section-empty' }, '暂无项目'),
+                  : h('div', { className: 'zt-board-section-empty' }, query ? '暂无匹配项目' : '暂无项目'),
               ),
             );
           });
@@ -22524,6 +22558,15 @@ body[data-ds-dark-theme] .zt-main-board{background:var(--td-bg-color-page);--zt-
 .zt-board-total{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 10px;border-radius:999px;background:var(--td-bg-color-secondarycontainer);color:var(--td-text-color-secondary);font-size:12px;white-space:nowrap}
 .zt-board-total b{color:var(--td-text-color-primary);font-variant-numeric:tabular-nums}
 .zt-board-tabs{display:flex;align-items:center;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--td-component-stroke)}
+.zt-board-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--td-component-stroke)}
+.zt-board-toolbar .zt-board-tabs{border-bottom:0;flex:1 1 auto;min-width:0}
+.zt-board-search{display:flex;align-items:center;gap:6px;width:240px;max-width:100%;box-sizing:border-box;height:32px;padding:0 8px 0 10px;margin-bottom:6px;border:1px solid var(--td-component-border);border-radius:8px;background:var(--td-bg-color-container);color:var(--td-text-color-placeholder)}
+.zt-board-search:focus-within{border-color:var(--td-brand-color);box-shadow:0 0 0 2px var(--td-brand-color-light)}
+.zt-board-search input{flex:1 1 auto;min-width:0;height:100%;border:0;padding:0;background:transparent;color:var(--td-text-color-primary);font:inherit;font-size:12px;line-height:18px;outline:none}
+.zt-board-search input::placeholder{color:var(--td-text-color-placeholder)}
+.zt-board-search input::-webkit-search-cancel-button{-webkit-appearance:none;appearance:none}
+.zt-board-search-clear{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:20px;height:20px;padding:0;border:0;border-radius:50%;background:var(--td-bg-color-secondarycontainer);color:var(--td-text-color-secondary);cursor:pointer}
+.zt-board-search-clear:hover{color:var(--td-text-color-primary)}
 .zt-board-tab{display:inline-flex;align-items:center;gap:5px;height:36px;padding:0 12px;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;background:transparent;color:var(--td-text-color-secondary);font-size:13px;line-height:20px;cursor:pointer;font-family:inherit}
 .zt-board-tab:hover{color:var(--td-brand-color)}
 .zt-board-tab:focus-visible{outline:2px solid var(--td-brand-color-focus);outline-offset:-2px;border-radius:4px}
