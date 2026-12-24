@@ -11,7 +11,7 @@ import crypto from 'node:crypto';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { ZenTaoClient } from './lib/zentao.js';
-import { buildMemberBoard } from './lib/member-board.js';
+import { buildMemberBoard, evaluationPeriodKey, evaluationPeriodLabel } from './lib/member-board.js';
 import { createChatEngine } from './lib/chat.js';
 import { createZenTaoTools } from './lib/tools.js';
 import { createZenTaoCliTool } from './lib/cli-tools.js';
@@ -21,7 +21,7 @@ import { createZenTaoApi } from './lib/zentao-api.js';
 import { parseDocument } from './lib/doc.js';
 import { checkForUpdate, applyUpdate, applyUpdateBuffer, currentVersion } from './lib/update.js';
 import { createDeepSeekLlm } from './lib/deepseek.js';
-import { loadSettings, saveSettings, loadProjectEmojis, saveProjectEmojis, loadMemberCertifications } from './lib/settings.js';
+import { loadSettings, saveSettings, loadProjectEmojis, saveProjectEmojis, loadMemberCertifications, loadMemberEvaluations, saveMemberEvaluations } from './lib/settings.js';
 import { buildTeamTasksXlsx } from './lib/xlsx.js';
 import { buildCalendarFeed } from './lib/calendar.js';
 import { createCalDavClient } from './lib/caldav.js';
@@ -1803,14 +1803,9 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
     if (method === 'GET' && path === 'member-board') {
       const fresh = url.searchParams.get('fresh') === '1';
       try {
-        // 成员看板仅高层管理可见；非高层直接返回受限结果，不聚合成员数据。
-        const briefHit = cache.get(briefCacheKey());
-        const brief = fresh
-          ? await refreshTeamBrief()
-          : briefHit && briefHit.value
-            ? briefHit.value
-            : await refreshTeamBrief();
-        if (!brief || brief.isTop !== true) {
+        // 成员看板仅高层管理可见；只读取权限分组，避免等待完整团队概况聚合。
+        const access = await client.memberAccess(fresh).catch(() => null);
+        if (!access || access.isTop !== true) {
           return json(res, 200, {
             ok: true,
             restricted: true,
@@ -1833,7 +1828,9 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
           }
           const hit = cache.get('team-stories');
           if (hit && hit.value) return hit.value;
-          return (await refreshTeamStories()) || { stories: [], members: [] };
+          const data = await client.teamStories().catch(() => null);
+          if (data) setSafeCache('team-stories', data);
+          return data || { stories: [], members: [] };
         };
         const loadBugs = async () => {
           if (fresh) {
@@ -1869,6 +1866,7 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
           loadDepartments(),
         ]);
         const certificationsData = loadMemberCertifications();
+        const evaluationsData = loadMemberEvaluations();
         const board = buildMemberBoard({
           projects: Array.isArray(projectsData) ? projectsData : [],
           tasks: Array.isArray(tasksData && tasksData.tasks) ? tasksData.tasks : [],
@@ -1883,14 +1881,79 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
           memberCertifications: certificationsData.members,
           ratings: certificationsData.ratings || {},
           excluded: certificationsData.excluded || [],
+          evaluations: evaluationsData,
         });
         // 浏览器页面受 CSP 限制时不能直接加载禅道域名图片，统一走同源代理。
         for (const member of Array.isArray(board.members) ? board.members : []) {
-          if (member.avatarUrl && member.account) {
+          if (member.account) {
             member.avatarUrl = '/zentao/api/member-avatar?account=' + encodeURIComponent(member.account);
           }
         }
         return json(res, 200, Object.assign({ ok: true }, board));
+      } catch (error) {
+        return json(res, 200, { ok: false, error: error?.message || String(error) });
+      }
+    }
+
+    if (method === 'POST' && path === 'member-evaluations') {
+      try {
+        const access = await client.memberAccess(false).catch(() => null);
+        if (!access || access.isTop !== true) {
+          return json(res, 403, { ok: false, error: '仅高层管理可评估成员' });
+        }
+        const body = JSON.parse((await readBody(req)) || '{}');
+        const account = String(body.account || '').trim();
+        if (!account) return json(res, 400, { ok: false, error: '缺少成员账号' });
+        const periodType = ['month', 'quarter', 'half', 'year'].includes(body.periodType) ? body.periodType : 'month';
+        const date = /^\d{4}-\d{2}-\d{2}$/.test(String(body.date || ''))
+          ? String(body.date)
+          : new Date().toISOString().slice(0, 10);
+        const dimensions = (Array.isArray(body.dimensions) ? body.dimensions : [])
+          .map((item, index) => {
+            if (!item || typeof item !== 'object') return null;
+            const label = String(item.label || '').trim();
+            if (!label) return null;
+            const score = Number(item.score);
+            return {
+              key: String(item.key || 'dim' + (index + 1)),
+              label,
+              score: Number.isFinite(score) ? Math.max(0, Math.min(100, Math.round(score))) : 0,
+            };
+          })
+          .filter(Boolean);
+        if (dimensions.length < 3) {
+          return json(res, 400, { ok: false, error: '评分维度数据不完整' });
+        }
+        const total = Math.round(dimensions.reduce((sum, item) => sum + item.score, 0) / dimensions.length);
+        const sorted = dimensions.slice().sort((a, b) => b.score - a.score);
+        const top = sorted[0];
+        const low = sorted[sorted.length - 1];
+        const periodKey = evaluationPeriodKey(date, periodType);
+        const periodLabel = evaluationPeriodLabel(periodType, periodKey);
+        const records = loadMemberEvaluations().filter(
+          (record) =>
+            !(
+              String(record.account || '').toLowerCase() === account.toLowerCase() &&
+              record.periodType === periodType &&
+              record.periodKey === periodKey
+            ),
+        );
+        const record = {
+          id: 'eval-' + Date.now().toString(36) + '-' + crypto.randomBytes(3).toString('hex'),
+          account,
+          periodType,
+          periodKey,
+          date,
+          mode: body.mode === 'manual' ? 'manual' : 'auto',
+          dimensions,
+          total,
+          encouragement: String(body.encouragement || '').trim() || '「' + top.label + '」表现突出，整体节奏稳定，继续保持这份投入。',
+          advice: String(body.advice || '').trim() || '建议在「' + low.label + '」上多做积累和复盘，持续打磨会更稳。',
+          createdAt: Date.now(),
+        };
+        records.push(record);
+        saveMemberEvaluations(records);
+        return json(res, 200, { ok: true, record: Object.assign({}, record, { periodLabel }) });
       } catch (error) {
         return json(res, 200, { ok: false, error: error?.message || String(error) });
       }
@@ -1904,9 +1967,9 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
         return;
       }
       try {
-        const roles = await client.teamRoles(false).catch(() => new Map());
-        const profile = roles.get(account);
-        const avatar = String(profile && typeof profile === 'object' ? profile.avatar || '' : '').trim();
+        const avatar = typeof client.userAvatar === 'function'
+          ? await client.userAvatar(account).catch(() => '')
+          : '';
         if (!avatar || !/^\/data\/upload\/[\w./-]+$/.test(avatar)) {
           res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
           res.end('avatar not found');

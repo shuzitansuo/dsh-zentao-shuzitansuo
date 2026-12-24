@@ -2445,6 +2445,7 @@ window.__ModuleLoader__.load({
       const [memberBoardQuery, setMemberBoardQuery] = useState('');
       const [memberBoardCollapsed, setMemberBoardCollapsed] = useState({});
       const [memberDetail, setMemberDetail] = useState(null);
+      const [memberEvaluationModal, setMemberEvaluationModal] = useState(null);
       const memberBoardSeqRef = useRef(0);
       const [iterFilters, setIterFilters] = useState(() => {
         const raw = sessionObject(savedIterationsView.filters);
@@ -6881,6 +6882,132 @@ window.__ModuleLoader__.load({
         }
       }, [me.account]);
 
+      const memberEvaluationDate = () => {
+        const now = new Date();
+        return now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
+      };
+      const memberEvaluationPeriodKey = (dateValue, periodType) => {
+        const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateValue || ''));
+        const now = new Date();
+        const year = match ? Number(match[1]) : now.getFullYear();
+        const month = match ? Math.max(1, Math.min(12, Number(match[2]))) : now.getMonth() + 1;
+        if (periodType === 'quarter') return year + '年Q' + Math.ceil(month / 3);
+        if (periodType === 'half') return year + '年' + (month <= 6 ? '上' : '下') + '半年';
+        if (periodType === 'year') return year + '年';
+        return year + '年' + month + '月';
+      };
+      const resolveMemberForEvaluation = () => {
+        const data = memberBoard.data || { members: [] };
+        const list = Array.isArray(data.members) ? data.members : [];
+        return (
+          list.find((m) => m.key === memberBoardSelected || m.account === memberBoardSelected) ||
+          list.find((m) => me.account && m.account === me.account) ||
+          list[0] ||
+          null
+        );
+      };
+      const openMemberEvaluation = (tab = 'new') => {
+        const selected = resolveMemberForEvaluation();
+        if (!selected) return;
+        const auto = selected.autoEvaluation && Array.isArray(selected.autoEvaluation.dimensions)
+          ? selected.autoEvaluation
+          : selected.evaluation;
+        const base = selected.evaluation && Array.isArray(selected.evaluation.dimensions)
+          ? selected.evaluation
+          : auto;
+        const scores = {};
+        (base && Array.isArray(base.dimensions) ? base.dimensions : []).forEach((dim) => {
+          scores[dim.key || dim.label] = dim.score;
+        });
+        const history = Array.isArray(selected.evaluationHistory) ? selected.evaluationHistory : [];
+        setMemberEvaluationModal({
+          tab,
+          account: selected.account || '',
+          selectedKey: selected.key || selected.account || selected.name || '',
+          name: selected.name || selected.account || '',
+          mode: 'auto',
+          periodType: 'month',
+          date: memberEvaluationDate(),
+          scores,
+          compareA: history[0] ? history[0].id : '',
+          compareB: history[1] ? history[1].id : '',
+          saving: false,
+          error: '',
+        });
+      };
+      const saveMemberEvaluation = async () => {
+        const modal = memberEvaluationModal;
+        if (!modal || modal.saving) return;
+        const selected = resolveMemberForEvaluation();
+        if (!selected) return;
+        const auto = selected.autoEvaluation && Array.isArray(selected.autoEvaluation.dimensions)
+          ? selected.autoEvaluation
+          : selected.evaluation;
+        const base = selected.evaluation && Array.isArray(selected.evaluation.dimensions)
+          ? selected.evaluation
+          : auto;
+        const source = modal.mode === 'auto' ? (auto && auto.dimensions) || [] : (base && base.dimensions) || [];
+        const dimensions = source.map((dim, index) => {
+          const key = dim.key || 'dim' + (index + 1);
+          const raw = modal.mode === 'auto' ? dim.score : modal.scores[key];
+          return {
+            key,
+            label: dim.label,
+            score: Math.max(0, Math.min(100, Math.round(Number(raw) || 0))),
+          };
+        });
+        if (dimensions.length < 3) {
+          setMemberEvaluationModal((prev) => (prev ? Object.assign({}, prev, { error: '评分维度数据不完整' }) : prev));
+          return;
+        }
+        const payload = {
+          account: selected.account || modal.account,
+          periodType: modal.periodType,
+          date: modal.date,
+          mode: modal.mode,
+          dimensions,
+        };
+        setMemberEvaluationModal((prev) => (prev ? Object.assign({}, prev, { saving: true, error: '' }) : prev));
+        try {
+          const res = await api('/zentao/api/member-evaluations', {
+            method: 'POST',
+            headers: Object.assign({}, HEADERS, { 'content-type': 'application/json' }),
+            body: JSON.stringify(payload),
+          });
+          const record = res.record;
+          const history = Array.isArray(selected.evaluationHistory) ? selected.evaluationHistory : [];
+          const previousLatest = history.length ? history[0].id : '';
+          setMemberBoard((prev) => {
+            if (!prev.data) return prev;
+            const members = (Array.isArray(prev.data.members) ? prev.data.members : []).map((member) => {
+              const same =
+                (member.key && member.key === selected.key) ||
+                (member.account && selected.account && member.account === selected.account);
+              if (!same) return member;
+              const oldHistory = Array.isArray(member.evaluationHistory) ? member.evaluationHistory : [];
+              const nextHistory = [record, ...oldHistory.filter((item) => item.id !== record.id && !(item.periodType === record.periodType && item.periodKey === record.periodKey))]
+                .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || Number(b.createdAt || 0) - Number(a.createdAt || 0));
+              return Object.assign({}, member, { evaluation: record, evaluationHistory: nextHistory });
+            });
+            return Object.assign({}, prev, { data: Object.assign({}, prev.data, { members }) });
+          });
+          setMemberEvaluationModal((prev) =>
+            prev
+              ? Object.assign({}, prev, {
+                  tab: 'history',
+                  saving: false,
+                  compareA: record.id,
+                  compareB: previousLatest && previousLatest !== record.id ? previousLatest : prev.compareB,
+                })
+              : prev,
+          );
+        } catch (error) {
+          setMemberEvaluationModal((prev) =>
+            prev ? Object.assign({}, prev, { saving: false, error: (error && error.message) || '保存评估失败' }) : prev,
+          );
+        }
+      };
+
       const loadProjectStats = useCallback(async (fresh = false) => {
         const seq = ++projectStatsSeqRef.current;
         setProjectStats((prev) => Object.assign({}, prev, { loading: true, error: '' }));
@@ -7106,6 +7233,15 @@ window.__ModuleLoader__.load({
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
       }, [memberDetail]);
+
+      useEffect(() => {
+        if (!memberEvaluationModal) return undefined;
+        const onKey = (event) => {
+          if (event.key === 'Escape' && !memberEvaluationModal.saving) setMemberEvaluationModal(null);
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+      }, [memberEvaluationModal]);
 
       useEffect(() => {
         if (!teamBlankMenu) return undefined;
@@ -15921,6 +16057,443 @@ window.__ModuleLoader__.load({
         );
       })();
 
+        const renderRadar = (evaluation, comparison) => {
+          const dims = evaluation && Array.isArray(evaluation.dimensions) ? evaluation.dimensions : [];
+          if (dims.length < 3) return null;
+          const compareDims = comparison && Array.isArray(comparison.dimensions) ? comparison.dimensions : [];
+          const cx = 160;
+          const cy = 132;
+          const radius = 74;
+          const angleAt = (index) => -Math.PI / 2 + (index * 2 * Math.PI) / dims.length;
+          const pointAt = (index, ratio) => [
+            cx + Math.cos(angleAt(index)) * radius * ratio,
+            cy + Math.sin(angleAt(index)) * radius * ratio,
+          ];
+          const polygon = (ratio) =>
+            dims
+              .map((_, index) => pointAt(index, ratio).map((value) => value.toFixed(1)).join(','))
+              .join(' ');
+          const dataPoints = dims.map((dim, index) =>
+            pointAt(index, Math.max(0, Math.min(100, Number(dim.score) || 0)) / 100),
+          );
+          const comparisonPoints = compareDims.length
+            ? dims.map((dim, index) => {
+                const matched =
+                  compareDims.find((item) => item.key && dim.key && item.key === dim.key) ||
+                  compareDims.find((item) => item.label && dim.label && item.label === dim.label) ||
+                  compareDims[index] ||
+                  null;
+                return pointAt(index, Math.max(0, Math.min(100, Number(matched && matched.score) || 0)) / 100);
+              })
+            : [];
+          return h(
+            'svg',
+            {
+              className: 'zt-member-radar',
+              viewBox: '0 0 320 260',
+              role: 'img',
+              'aria-label': dims.length + '维能力雷达图',
+            },
+            [0.25, 0.5, 0.75, 1].map((ratio) =>
+              h('polygon', { key: 'ring-' + ratio, className: 'zt-member-radar-ring', points: polygon(ratio) }),
+            ),
+            dims.map((dim, index) => {
+              const [x, y] = pointAt(index, 1);
+              return h('line', {
+                key: 'axis-' + (dim.key || index),
+                className: 'zt-member-radar-axis',
+                x1: cx,
+                y1: cy,
+                x2: x,
+                y2: y,
+              });
+            }),
+            h('polygon', {
+              className: 'zt-member-radar-area',
+              points: dataPoints.map((point) => point.map((value) => value.toFixed(1)).join(',')).join(' '),
+            }),
+            comparisonPoints.length
+              ? h('polygon', {
+                  className: 'zt-member-radar-area zt-member-radar-area-compare',
+                  points: comparisonPoints.map((point) => point.map((value) => value.toFixed(1)).join(',')).join(' '),
+                })
+              : null,
+            dataPoints.map((point, index) =>
+              h('circle', {
+                key: 'dot-' + index,
+                className: 'zt-member-radar-dot',
+                cx: point[0].toFixed(1),
+                cy: point[1].toFixed(1),
+                r: 3.2,
+              }),
+            ),
+            dims.map((dim, index) => {
+              const [x, y] = pointAt(index, 1.28);
+              const cos = Math.cos(angleAt(index));
+              const anchor = cos > 0.3 ? 'start' : cos < -0.3 ? 'end' : 'middle';
+              return h(
+                'text',
+                {
+                  key: 'label-' + (dim.key || index),
+                  className: 'zt-member-radar-label',
+                  x: x.toFixed(1),
+                  y: y.toFixed(1),
+                  textAnchor: anchor,
+                  dominantBaseline: 'middle',
+                },
+                dim.label,
+              );
+            }),
+          );
+        };
+      const memberEvaluationDialog = (() => {
+        if (!memberEvaluationModal || view !== 'members') return null;
+        const data = memberBoard.data || { members: [] };
+        const members = Array.isArray(data.members) ? data.members : [];
+        const selected =
+          members.find(
+            (m) =>
+              (memberEvaluationModal.selectedKey &&
+                (m.key === memberEvaluationModal.selectedKey || m.account === memberEvaluationModal.selectedKey)) ||
+              (memberEvaluationModal.account && m.account === memberEvaluationModal.account),
+          ) || resolveMemberForEvaluation();
+        if (!selected) return null;
+        const modal = memberEvaluationModal;
+        const updateModal = (patch) =>
+          setMemberEvaluationModal((prev) => (prev ? Object.assign({}, prev, patch) : prev));
+        const history = Array.isArray(selected.evaluationHistory) ? selected.evaluationHistory : [];
+        const auto =
+          selected.autoEvaluation && Array.isArray(selected.autoEvaluation.dimensions)
+            ? selected.autoEvaluation
+            : selected.evaluation;
+        const base =
+          selected.evaluation && Array.isArray(selected.evaluation.dimensions) ? selected.evaluation : auto;
+        const dims =
+          modal.mode === 'auto'
+            ? (auto && auto.dimensions) || []
+            : ((base && base.dimensions) || []).map((dim) => ({
+                key: dim.key || dim.label,
+                label: dim.label,
+                score:
+                  modal.scores && modal.scores[dim.key || dim.label] !== undefined
+                    ? Number(modal.scores[dim.key || dim.label])
+                    : Number(dim.score) || 0,
+              }));
+        const dimTotal = dims.length
+          ? Math.round(dims.reduce((sum, dim) => sum + (Number(dim.score) || 0), 0) / dims.length)
+          : 0;
+        const compareA =
+          history.find((item) => item.id === modal.compareA) || history[0] || null;
+        const compareB =
+          history.find((item) => item.id === modal.compareB) || history[1] || null;
+        const periodText = memberEvaluationPeriodKey(modal.date, modal.periodType);
+        const historyOptions = history.map((item) =>
+          h(
+            'option',
+            { key: item.id, value: item.id },
+            item.periodLabel + ' · ' + item.date + ' · ' + (item.mode === 'manual' ? '手动' : '自动') + ' · ' + item.total + '分',
+          ),
+        );
+        const newTab = h(
+          'div',
+          { className: 'zt-eval-form' },
+          h(
+            'div',
+            { className: 'zt-eval-row' },
+            h('span', { className: 'zt-eval-row-label' }, '评估方式'),
+            h(
+              'div',
+              { className: 'zt-eval-segment' },
+              ['auto', 'manual'].map((mode) =>
+                h(
+                  'button',
+                  {
+                    key: mode,
+                    type: 'button',
+                    className: 'zt-eval-segment-btn' + (modal.mode === mode ? ' is-active' : ''),
+                    onClick: () => updateModal({ mode }),
+                  },
+                  mode === 'auto' ? '自动评估' : '手动评估',
+                ),
+              ),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'zt-eval-row' },
+            h('span', { className: 'zt-eval-row-label' }, '评估周期'),
+            h(
+              'div',
+              { className: 'zt-eval-period' },
+              h(
+                'select',
+                {
+                  className: 'zt-eval-select',
+                  value: modal.periodType,
+                  onChange: (event) => updateModal({ periodType: event.target.value }),
+                },
+                [
+                  ['month', '月度'],
+                  ['quarter', '季度'],
+                  ['half', '半年'],
+                  ['year', '年度'],
+                ].map(([value, label]) => h('option', { key: value, value }, label)),
+              ),
+              h('input', {
+                className: 'zt-eval-date',
+                type: 'date',
+                value: modal.date,
+                onChange: (event) => updateModal({ date: event.target.value }),
+              }),
+              h('span', { className: 'zt-eval-period-text' }, periodText),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'zt-eval-preview' },
+            h(
+              'div',
+              { className: 'zt-eval-preview-radar' },
+              renderRadar(dims.length ? { dimensions: dims, total: dimTotal } : base),
+            ),
+            h(
+              'div',
+              { className: 'zt-eval-preview-main' },
+              h(
+                'div',
+                { className: 'zt-eval-preview-total' },
+                h('span', null, '预估综合评分'),
+                h('b', null, String(dimTotal)),
+                h('span', null, '/ 100'),
+              ),
+              h(
+                'div',
+                { className: 'zt-eval-score-grid' },
+                modal.mode === 'auto'
+                  ? dims.map((dim) =>
+                      h(
+                        'div',
+                        { key: dim.key || dim.label, className: 'zt-eval-score-item' },
+                        h('span', { className: 'zt-eval-score-label' }, dim.label),
+                        h('b', { className: 'zt-eval-score-value' }, String(dim.score)),
+                      ),
+                    )
+                  : dims.map((dim) => {
+                      const key = dim.key || dim.label;
+                      return h(
+                        'label',
+                        { key, className: 'zt-eval-score-input' },
+                        h('span', { className: 'zt-eval-score-label' }, dim.label),
+                        h('input', {
+                          type: 'number',
+                          min: 0,
+                          max: 100,
+                          value:
+                            modal.scores && modal.scores[key] !== undefined ? modal.scores[key] : dim.score,
+                          onChange: (event) =>
+                            updateModal({
+                              scores: Object.assign({}, modal.scores || {}, { [key]: event.target.value }),
+                            }),
+                        }),
+                      );
+                    }),
+              ),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'zt-eval-hint' },
+            modal.mode === 'auto'
+              ? '自动评估会根据当前需求、任务、BUG、项目迭代、认证与培训等数据生成各维度分数。'
+              : '手动评估可自行调整各维度分数后保存。',
+          ),
+          modal.error ? h('div', { className: 'zt-field-error' }, modal.error) : null,
+        );
+        const historyTab = history.length
+          ? h(
+              'div',
+              { className: 'zt-eval-history' },
+              h(
+                'div',
+                { className: 'zt-eval-compare-selects' },
+                h(
+                  'label',
+                  null,
+                  h('span', null, '对比基准'),
+                  h(
+                    'select',
+                    {
+                      value: compareA ? compareA.id : '',
+                      onChange: (event) => updateModal({ compareA: event.target.value }),
+                    },
+                    historyOptions,
+                  ),
+                ),
+                h(
+                  'label',
+                  null,
+                  h('span', null, '对比记录'),
+                  h(
+                    'select',
+                    {
+                      value: compareB ? compareB.id : '',
+                      onChange: (event) => updateModal({ compareB: event.target.value }),
+                    },
+                    historyOptions,
+                  ),
+                ),
+              ),
+              compareA && compareB
+                ? h(
+                    'div',
+                    { className: 'zt-eval-compare' },
+                    h(
+                      'div',
+                      { className: 'zt-eval-compare-radar' },
+                      renderRadar(compareA, compareB),
+                      h(
+                        'div',
+                        { className: 'zt-eval-legend' },
+                        h('span', { className: 'zt-eval-legend-item zt-eval-legend-a' }, compareA.periodLabel + ' · ' + compareA.total + '分'),
+                        h('span', { className: 'zt-eval-legend-item zt-eval-legend-b' }, compareB.periodLabel + ' · ' + compareB.total + '分'),
+                      ),
+                    ),
+                    h(
+                      'div',
+                      { className: 'zt-eval-compare-deltas' },
+                      compareA.dimensions.map((dim, index) => {
+                        const other =
+                          compareB.dimensions.find((item) => item.key && dim.key && item.key === dim.key) ||
+                          compareB.dimensions.find((item) => item.label && dim.label && item.label === dim.label) ||
+                          compareB.dimensions[index] ||
+                          null;
+                        const delta = (Number(other && other.score) || 0) - (Number(dim.score) || 0);
+                        return h(
+                          'div',
+                          { className: 'zt-eval-delta-row', key: dim.key || dim.label },
+                          h('span', { className: 'zt-eval-delta-label' }, dim.label),
+                          h('span', { className: 'zt-eval-delta-values' }, dim.score + ' → ' + (other ? other.score : '—')),
+                          h(
+                            'b',
+                            {
+                              className: 'zt-eval-delta' + (delta > 0 ? ' is-up' : delta < 0 ? ' is-down' : ''),
+                            },
+                            (delta > 0 ? '+' : '') + delta,
+                          ),
+                        );
+                      }),
+                    ),
+                  )
+                : null,
+              h(
+                'div',
+                { className: 'zt-eval-history-list' },
+                h('div', { className: 'zt-eval-history-title' }, '评估历史（' + history.length + '）'),
+                history.map((item) =>
+                  h(
+                    'div',
+                    { key: item.id, className: 'zt-eval-history-item' },
+                    h(
+                      'div',
+                      { className: 'zt-eval-history-main' },
+                      h('b', null, item.periodLabel),
+                      h(
+                        'span',
+                        { className: 'zt-eval-history-meta' },
+                        item.date + ' · ' + (item.mode === 'manual' ? '手动评估' : '自动评估'),
+                      ),
+                    ),
+                    h('strong', { className: 'zt-eval-history-total' }, item.total + ' 分'),
+                  ),
+                ),
+              ),
+            )
+          : h('div', { className: 'zt-member-sidebar-empty' }, '暂无评估记录，先发起一次评估吧');
+        return h(
+          'div',
+          {
+            className: 'zt-modal-dialog zt-eval-dialog-backdrop',
+            onClick: () => (!modal.saving ? setMemberEvaluationModal(null) : null),
+          },
+          h(
+            'div',
+            {
+              className: 'zt-modal zt-eval-dialog',
+              role: 'dialog',
+              'aria-modal': 'true',
+              'aria-label': '成员评估',
+              onClick: (event) => event.stopPropagation(),
+            },
+            h(
+              'div',
+              { className: 'zt-modal-head' },
+              h('span', { className: 'zt-modal-title' }, modal.name + ' · 能力评估'),
+              h(
+                'button',
+                {
+                  className: 'zt-modal-close',
+                  type: 'button',
+                  title: '关闭',
+                  'aria-label': '关闭',
+                  disabled: modal.saving,
+                  onClick: () => setMemberEvaluationModal(null),
+                },
+                h(GlyphIcon, { name: 'close', size: 16 }),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'zt-eval-tabs' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'zt-eval-tab' + (modal.tab === 'new' ? ' is-active' : ''),
+                  onClick: () => updateModal({ tab: 'new', error: '' }),
+                },
+                '新建评估',
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'zt-eval-tab' + (modal.tab === 'history' ? ' is-active' : ''),
+                  onClick: () => updateModal({ tab: 'history', error: '' }),
+                },
+                '评估历史与对比' + (history.length ? '（' + history.length + '）' : ''),
+              ),
+            ),
+            h('div', { className: 'zt-modal-body zt-eval-body' }, modal.tab === 'new' ? newTab : historyTab),
+            modal.tab === 'new'
+              ? h(
+                  'div',
+                  { className: 'zt-modal-foot zt-eval-foot' },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'zt-btn zt-btn-ghost',
+                      disabled: modal.saving,
+                      onClick: () => setMemberEvaluationModal(null),
+                    },
+                    '取消',
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'zt-btn zt-btn-primary',
+                      disabled: modal.saving || dims.length < 3,
+                      onClick: saveMemberEvaluation,
+                    },
+                    modal.saving ? '保存中…' : '保存评估',
+                  ),
+                )
+              : null,
+          ),
+        );
+      })();
+
       const taskDeleteDialog = (() => {
         if (!taskDeleteConfirm) return null;
         return h(
@@ -16931,78 +17504,6 @@ window.__ModuleLoader__.load({
         };
         const statusKey = (status) => ({ doing: 'doing', wait: 'wait', suspended: 'suspended', closed: 'closed' }[status] || 'other');
         const statusLabel = (status, fallback) => fallback || ({ doing: '进行中', wait: '未开始', suspended: '已挂起', closed: '已关闭' }[status] || '');
-        const renderRadar = (evaluation) => {
-          const dims = evaluation && Array.isArray(evaluation.dimensions) ? evaluation.dimensions : [];
-          if (dims.length < 3) return null;
-          const cx = 160;
-          const cy = 132;
-          const radius = 74;
-          const angleAt = (index) => -Math.PI / 2 + (index * 2 * Math.PI) / dims.length;
-          const pointAt = (index, ratio) => [
-            cx + Math.cos(angleAt(index)) * radius * ratio,
-            cy + Math.sin(angleAt(index)) * radius * ratio,
-          ];
-          const polygon = (ratio) =>
-            dims
-              .map((_, index) => pointAt(index, ratio).map((value) => value.toFixed(1)).join(','))
-              .join(' ');
-          const dataPoints = dims.map((dim, index) =>
-            pointAt(index, Math.max(0, Math.min(100, Number(dim.score) || 0)) / 100),
-          );
-          return h(
-            'svg',
-            {
-              className: 'zt-member-radar',
-              viewBox: '0 0 320 260',
-              role: 'img',
-              'aria-label': dims.length + '维能力雷达图',
-            },
-            [0.25, 0.5, 0.75, 1].map((ratio) =>
-              h('polygon', { key: 'ring-' + ratio, className: 'zt-member-radar-ring', points: polygon(ratio) }),
-            ),
-            dims.map((dim, index) => {
-              const [x, y] = pointAt(index, 1);
-              return h('line', {
-                key: 'axis-' + (dim.key || index),
-                className: 'zt-member-radar-axis',
-                x1: cx,
-                y1: cy,
-                x2: x,
-                y2: y,
-              });
-            }),
-            h('polygon', {
-              className: 'zt-member-radar-area',
-              points: dataPoints.map((point) => point.map((value) => value.toFixed(1)).join(',')).join(' '),
-            }),
-            dataPoints.map((point, index) =>
-              h('circle', {
-                key: 'dot-' + index,
-                className: 'zt-member-radar-dot',
-                cx: point[0].toFixed(1),
-                cy: point[1].toFixed(1),
-                r: 3.2,
-              }),
-            ),
-            dims.map((dim, index) => {
-              const [x, y] = pointAt(index, 1.28);
-              const cos = Math.cos(angleAt(index));
-              const anchor = cos > 0.3 ? 'start' : cos < -0.3 ? 'end' : 'middle';
-              return h(
-                'text',
-                {
-                  key: 'label-' + (dim.key || index),
-                  className: 'zt-member-radar-label',
-                  x: x.toFixed(1),
-                  y: y.toFixed(1),
-                  textAnchor: anchor,
-                  dominantBaseline: 'middle',
-                },
-                dim.label,
-              );
-            }),
-          );
-        };
         const selected =
           members.find((m) => m.key === memberBoardSelected || m.account === memberBoardSelected) ||
           members.find((m) => me.account && m.account === me.account) ||
@@ -17320,25 +17821,54 @@ window.__ModuleLoader__.load({
                             h('span', { className: 'zt-member-eval-total-unit' }, '/ 100'),
                           ),
                           h(
-                            'span',
-                            {
-                              className: 'zt-member-eval-grade',
-                              'data-tone':
-                                (Number(evaluation.total) || 0) >= 90
-                                  ? 'excellent'
-                                  : (Number(evaluation.total) || 0) >= 80
-                                    ? 'good'
-                                    : (Number(evaluation.total) || 0) >= 70
-                                      ? 'watch'
-                                      : 'low',
-                            },
-                            (Number(evaluation.total) || 0) >= 90
-                              ? '优秀'
-                              : (Number(evaluation.total) || 0) >= 80
-                                ? '良好'
-                                : (Number(evaluation.total) || 0) >= 70
-                                  ? '达标'
-                                  : '待提升',
+                            'div',
+                            { className: 'zt-member-eval-head-right' },
+                            h(
+                              'span',
+                              {
+                                className: 'zt-member-eval-grade',
+                                'data-tone':
+                                  (Number(evaluation.total) || 0) >= 90
+                                    ? 'excellent'
+                                    : (Number(evaluation.total) || 0) >= 80
+                                      ? 'good'
+                                      : (Number(evaluation.total) || 0) >= 70
+                                        ? 'watch'
+                                        : 'low',
+                              },
+                              (Number(evaluation.total) || 0) >= 90
+                                ? '优秀'
+                                : (Number(evaluation.total) || 0) >= 80
+                                  ? '良好'
+                                  : (Number(evaluation.total) || 0) >= 70
+                                    ? '达标'
+                                    : '待提升',
+                            ),
+                            h(
+                              'div',
+                              { className: 'zt-member-eval-actions' },
+                              h(
+                                'button',
+                                {
+                                  type: 'button',
+                                  className: 'zt-eval-action',
+                                  onClick: () => openMemberEvaluation('new'),
+                                },
+                                '评估',
+                              ),
+                              h(
+                                'button',
+                                {
+                                  type: 'button',
+                                  className: 'zt-eval-action',
+                                  onClick: () => openMemberEvaluation('history'),
+                                },
+                                '历史' +
+                                  (Array.isArray(selected.evaluationHistory) && selected.evaluationHistory.length
+                                    ? ' ' + selected.evaluationHistory.length
+                                    : ''),
+                              ),
+                            ),
                           ),
                         ),
                         h(
@@ -20617,6 +21147,7 @@ window.__ModuleLoader__.load({
         teamBulkDeleteDialog,
         taskIterPickerDialog,
         memberDetailDialog,
+        memberEvaluationDialog,
         actionError ? h('div', { className: 'zt-toast' }, actionError) : null,
         floatChat && !nativeMode
           ? h(
@@ -22890,7 +23421,7 @@ body[data-ds-dark-theme] .zt-main-members{background:var(--td-bg-color-page);--z
 .zt-member-hero-avatar.has-img .zt-member-hero-avatar-fallback{display:none}
 .zt-member-hero-avatar-img{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover;background:var(--td-bg-color-secondarycontainer)}
 .zt-member-hero-body{min-width:0;display:flex;flex-direction:column;gap:5px}
-.zt-member-hero-rating{display:inline-flex;align-items:center;gap:2px;margin-left:auto;flex:0 0 auto;padding:4px 9px;border-radius:999px;background:var(--td-bg-color-secondarycontainer);font-size:16px;line-height:1;letter-spacing:1px}
+.zt-member-hero-rating{display:inline-flex;align-items:center;gap:2px;margin-left:auto;flex:0 0 auto;padding:4px 9px;border-radius:999px;background:transparent;font-size:16px;line-height:1;letter-spacing:1px}
 .zt-member-hero-rating-star{opacity:.22;filter:grayscale(1)}
 .zt-member-hero-rating-star.is-on{opacity:1;filter:none}
 .zt-member-hero-title{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
@@ -22907,6 +23438,11 @@ body[data-ds-dark-theme] .zt-root .zt-member-hero-role{background:rgba(24,168,13
 .zt-member-radar-label{fill:var(--td-text-color-secondary);font-size:11px;font-weight:500}
 .zt-member-eval-summary{display:flex;flex-direction:column;gap:14px;min-width:0;padding-left:22px;border-left:1px solid var(--td-component-stroke)}
 .zt-member-eval-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.zt-member-eval-head-right{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end}
+.zt-member-eval-actions{display:flex;align-items:center;gap:6px}
+.zt-eval-action{height:26px;padding:0 10px;border:1px solid var(--td-component-stroke);border-radius:999px;background:var(--td-bg-color-container);color:var(--td-text-color-secondary);font:inherit;font-size:12px;line-height:18px;cursor:pointer}
+.zt-eval-action:hover{border-color:var(--td-brand-color);color:var(--td-brand-color)}
+.zt-member-radar-area-compare{fill:rgba(213,73,65,.10);stroke:#d54941;stroke-dasharray:4 3}
 .zt-member-eval-total{display:flex;align-items:baseline;gap:6px;color:var(--td-text-color-secondary);font-size:12px;line-height:18px}
 .zt-member-eval-total b{font-size:34px;line-height:1;font-weight:700;color:var(--td-text-color-primary);font-variant-numeric:tabular-nums}
 .zt-member-eval-total-unit{font-size:12px;color:var(--td-text-color-placeholder)}
@@ -22933,6 +23469,57 @@ body[data-ds-dark-theme] .zt-member-eval-note-good .zt-member-eval-note-tag{back
 .zt-member-cert{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:999px;background:var(--td-bg-color-secondarycontainer);color:var(--td-text-color-placeholder);line-height:18px;white-space:nowrap}
 .zt-member-cert.is-granted{background:rgba(24,168,132,.12);color:#0a8f6a}
 .zt-member-cert-mark{font-size:11px;line-height:1}
+
+.zt-eval-dialog{width:760px}
+.zt-eval-tabs{display:flex;gap:4px;padding:14px 24px 0}
+.zt-eval-tab{height:30px;padding:0 12px;border:0;border-radius:8px 8px 0 0;background:transparent;color:var(--td-text-color-secondary);font:inherit;font-size:13px;cursor:pointer;border-bottom:2px solid transparent}
+.zt-eval-tab.is-active{color:var(--td-brand-color);border-bottom-color:var(--td-brand-color);font-weight:600}
+.zt-eval-body{padding-top:14px;max-height:calc(100vh - 220px);overflow:auto}
+.zt-eval-form{display:flex;flex-direction:column;gap:14px}
+.zt-eval-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.zt-eval-row-label{flex:0 0 64px;font-size:12px;color:var(--td-text-color-secondary)}
+.zt-eval-segment{display:inline-flex;gap:4px;padding:3px;border-radius:9px;background:var(--td-bg-color-secondarycontainer)}
+.zt-eval-segment-btn{height:28px;padding:0 12px;border:0;border-radius:7px;background:transparent;color:var(--td-text-color-secondary);font:inherit;font-size:12px;cursor:pointer}
+.zt-eval-segment-btn.is-active{background:var(--td-bg-color-container);color:var(--td-brand-color);font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.zt-eval-period{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.zt-eval-select,.zt-eval-date{height:32px;padding:0 9px;border:1px solid var(--td-component-stroke);border-radius:8px;background:var(--td-bg-color-container);color:var(--td-text-color-primary);font:inherit;font-size:12px}
+.zt-eval-period-text{font-size:12px;color:var(--td-text-color-placeholder)}
+.zt-eval-preview{display:grid;grid-template-columns:210px minmax(0,1fr);gap:18px;align-items:center;padding:12px 0;border-top:1px solid var(--td-component-stroke);border-bottom:1px solid var(--td-component-stroke)}
+.zt-eval-preview-radar{min-width:0}
+.zt-eval-preview-main{display:flex;flex-direction:column;gap:10px;min-width:0}
+.zt-eval-preview-total{display:flex;align-items:baseline;gap:8px;font-size:12px;color:var(--td-text-color-secondary)}
+.zt-eval-preview-total b{font-size:28px;line-height:1;color:var(--td-text-color-primary);font-variant-numeric:tabular-nums}
+.zt-eval-score-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 16px}
+.zt-eval-score-item,.zt-eval-score-input{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--td-text-color-secondary)}
+.zt-eval-score-input input{width:64px;height:28px;padding:0 6px;border:1px solid var(--td-component-stroke);border-radius:6px;background:var(--td-bg-color-container);color:var(--td-text-color-primary);font:inherit;text-align:right}
+.zt-eval-score-value{color:var(--td-text-color-primary);font-variant-numeric:tabular-nums}
+.zt-eval-hint{font-size:12px;line-height:18px;color:var(--td-text-color-placeholder)}
+.zt-eval-foot{padding:14px 24px 20px;display:flex;justify-content:flex-end;gap:10px}
+.zt-eval-history{display:flex;flex-direction:column;gap:14px}
+.zt-eval-compare-selects{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.zt-eval-compare-selects label{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--td-text-color-secondary)}
+.zt-eval-compare-selects select{height:32px;padding:0 8px;border:1px solid var(--td-component-stroke);border-radius:8px;background:var(--td-bg-color-container);color:var(--td-text-color-primary);font:inherit;font-size:12px}
+.zt-eval-compare{display:grid;grid-template-columns:220px minmax(0,1fr);gap:18px;align-items:center}
+.zt-eval-compare-radar{min-width:0}
+.zt-eval-legend{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;font-size:11px;color:var(--td-text-color-secondary)}
+.zt-eval-legend-item{display:inline-flex;align-items:center;gap:4px}
+.zt-eval-legend-item::before{content:'';width:8px;height:8px;border-radius:50%;background:var(--td-brand-color)}
+.zt-eval-legend-b::before{background:#d54941}
+.zt-eval-compare-deltas{display:flex;flex-direction:column;gap:5px}
+.zt-eval-delta-row{display:grid;grid-template-columns:90px minmax(0,1fr) 48px;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;background:var(--td-bg-color-secondarycontainer);font-size:12px}
+.zt-eval-delta-label{color:var(--td-text-color-secondary)}
+.zt-eval-delta-values{color:var(--td-text-color-primary);font-variant-numeric:tabular-nums}
+.zt-eval-delta{text-align:right;color:var(--td-text-color-placeholder);font-variant-numeric:tabular-nums}
+.zt-eval-delta.is-up{color:#0a8f6a}
+.zt-eval-delta.is-down{color:#d54941}
+.zt-eval-history-title{font-size:12px;font-weight:600;color:var(--td-text-color-secondary)}
+.zt-eval-history-list{display:flex;flex-direction:column;gap:6px}
+.zt-eval-history-item{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px;border:1px solid var(--td-component-stroke);border-radius:8px}
+.zt-eval-history-main{display:flex;flex-direction:column;gap:2px;min-width:0}
+.zt-eval-history-main b{font-size:13px;color:var(--td-text-color-primary)}
+.zt-eval-history-meta{font-size:11px;color:var(--td-text-color-placeholder)}
+.zt-eval-history-total{color:var(--td-text-color-primary);font-size:13px;font-variant-numeric:tabular-nums}
+@media (max-width: 640px){.zt-eval-preview,.zt-eval-compare{grid-template-columns:1fr}.zt-eval-compare-selects{grid-template-columns:1fr}}
 .zt-member-cert-name{font-size:12px}
 .zt-member-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
 .zt-member-kpi{display:flex;align-items:center;gap:12px;min-width:0;padding:14px;border:1px solid var(--td-component-stroke);border-radius:12px;background:var(--td-bg-color-container);--zt-member-accent:#3b7ff6;cursor:pointer;font:inherit;text-align:left}
