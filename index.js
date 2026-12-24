@@ -876,6 +876,7 @@ export function apply(ctx, config = {}) {
     'team-bugs',
     'team-iterations',
     'team-iterations-quick',
+    'project-stats',
     'iterations',
   ]);
   const itemsRefreshing = new Set();
@@ -1778,6 +1779,21 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
         refreshPromise();
         const data = await loadQuick();
         return json(res, 200, Object.assign({ ok: true, quick: true, refreshing: true }, data));
+      } catch (error) {
+        const reason = await client.upstreamReason().catch(() => '');
+        return json(res, 200, { ok: false, error: reason || error?.message || String(error) });
+      }
+    }
+
+    if (method === 'GET' && path === 'project-stats') {
+      const fresh = url.searchParams.get('fresh') === '1';
+      try {
+        if (fresh) invalidate('project-stats');
+        const hit = cache.get('project-stats');
+        if (hit && !fresh) return json(res, 200, Object.assign({ ok: true, cached: true }, hit.value));
+        const data = await client.projectStats(fresh);
+        setSafeCache('project-stats', data);
+        return json(res, 200, Object.assign({ ok: true }, data));
       } catch (error) {
         const reason = await client.upstreamReason().catch(() => '');
         return json(res, 200, { ok: false, error: reason || error?.message || String(error) });

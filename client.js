@@ -2434,6 +2434,8 @@ window.__ModuleLoader__.load({
       const [boardOpen, setBoardOpen] = useState({});
       const [boardStatus, setBoardStatus] = useState('doing');
       const [boardQuery, setBoardQuery] = useState('');
+      const [projectStats, setProjectStats] = useState({ items: [], loading: false, loaded: false, error: '' });
+      const projectStatsSeqRef = useRef(0);
       const [memberBoard, setMemberBoard] = useState({ data: null, loading: false, error: '', loaded: false });
       const [memberBoardSelected, setMemberBoardSelected] = useState('');
       const [memberBoardQuery, setMemberBoardQuery] = useState('');
@@ -6875,6 +6877,33 @@ window.__ModuleLoader__.load({
         }
       }, [me.account]);
 
+      const loadProjectStats = useCallback(async (fresh = false) => {
+        const seq = ++projectStatsSeqRef.current;
+        setProjectStats((prev) => Object.assign({}, prev, { loading: true, error: '' }));
+        try {
+          const res = await api('/zentao/api/project-stats' + (fresh ? '?fresh=1' : ''));
+          if (seq !== projectStatsSeqRef.current) return;
+          if (!res || !res.ok) throw new Error((res && res.error) || '项目统计读取失败');
+          const items = Array.isArray(res.items) ? res.items : [];
+          setProjectStats({
+            items,
+            loading: false,
+            loaded: true,
+            error: '',
+            updatedAt: res.updatedAt || 0,
+          });
+        } catch (error) {
+          if (seq !== projectStatsSeqRef.current) return;
+          setProjectStats((prev) =>
+            Object.assign({}, prev, {
+              loading: false,
+              loaded: true,
+              error: (error && error.message) || '项目统计加载失败',
+            }),
+          );
+        }
+      }, []);
+
       const toggleTeamSelect = (id, checked) =>
         setTeamSelected((prev) => (checked ? (prev.includes(id) ? prev : prev.concat([id])) : prev.filter((value) => value !== id)));
       const toggleTeamPageSelect = (ids, checked) =>
@@ -7056,9 +7085,10 @@ window.__ModuleLoader__.load({
           if (!teamIterations.loaded && !teamIterations.loading && !teamIterations.error) loadTeamIterationsFast();
           if (!teamStories.loaded && !teamStories.loading && !teamStories.error) loadTeamStories(false);
           if (!teamBugs.loaded && !teamBugs.loading && !teamBugs.error) loadTeamBugs(false);
+          if (!projectStats.loaded && !projectStats.loading && !projectStats.error) loadProjectStats(false);
         }
         if (view === 'members' && isTopUser && !memberBoard.loading && !memberBoard.loaded) loadMemberBoard(false);
-      }, [view, isTopUser, teamTasks.loaded, teamTasks.loading, loadTeamTasks, teamStories.loaded, teamStories.loading, teamStories.error, loadTeamStories, teamBugs.loaded, teamBugs.loading, teamBugs.error, teamIterations.loaded, teamIterations.loading, teamIterations.error, loadTeamIterations, memberBoard.loading, memberBoard.loaded, loadMemberBoard]);
+      }, [view, isTopUser, teamTasks.loaded, teamTasks.loading, loadTeamTasks, teamStories.loaded, teamStories.loading, teamStories.error, loadTeamStories, teamBugs.loaded, teamBugs.loading, teamBugs.error, loadTeamBugs, teamIterations.loaded, teamIterations.loading, teamIterations.error, loadTeamIterations, projectStats.loaded, projectStats.loading, projectStats.error, loadProjectStats, memberBoard.loading, memberBoard.loaded, loadMemberBoard]);
       useEffect(() => {
         if (view === 'members' && teamBrief.data && teamBrief.data.isTop !== true) {
           setView('dashboard');
@@ -16274,6 +16304,9 @@ window.__ModuleLoader__.load({
             bugClosed: bugs.filter((b) => b.status === 'closed').length,
           });
         });
+        const overviewById = new Map(
+          (projectStats.items || []).map((item) => [String(item.projectId), item]),
+        );
         const iterRank = (it) => {
           const status = statusKey(it.status);
           if (status === 'doing') return 0;
@@ -16344,13 +16377,14 @@ window.__ModuleLoader__.load({
           { storyTotal: 0, storyClosed: 0, bugTotal: 0, bugClosed: 0 },
         );
         const activeProjects = projects.filter((project) => project.status === 'doing');
-        const busy = teamIterations.loading || teamStories.loading || teamBugs.loading;
-        const errors = [treeError, teamIterations.error, teamStories.error, teamBugs.error].filter(Boolean);
+        const busy = teamIterations.loading || teamStories.loading || teamBugs.loading || projectStats.loading;
+        const errors = [treeError, teamIterations.error, teamStories.error, teamBugs.error, projectStats.error].filter(Boolean);
         const refreshProjectBoard = () => {
           loadTree(true);
           loadTeamIterationsFast();
           loadTeamStories(true);
           loadTeamBugs(true);
+          loadProjectStats(true);
         };
         const kpiCard = (title, active, total, accent, unit) => {
           const percent = total > 0 ? Math.round((active / total) * 100) : 0;
@@ -16382,25 +16416,6 @@ window.__ModuleLoader__.load({
             ),
           );
         };
-        const statBar = (label, total, closed, kind) => {
-          const percent = total > 0 ? Math.round((closed / total) * 100) : 0;
-          return h(
-            'div',
-            { className: 'zt-board-stat zt-board-stat-' + kind },
-            h(
-              'div',
-              { className: 'zt-board-stat-head' },
-              h('span', { className: 'zt-board-stat-label' }, label),
-              h(
-                'span',
-                { className: 'zt-board-stat-value' },
-                h('b', null, String(total)),
-                h('em', null, '已关闭 ' + closed),
-              ),
-            ),
-            h('div', { className: 'zt-board-bar' }, h('span', { style: { width: percent + '%' } })),
-          );
-        };
         const statusPill = (status, fallback) => {
           const key = statusKey(status);
           return h(
@@ -16421,12 +16436,6 @@ window.__ModuleLoader__.load({
         const renderProjectCard = (project, groupKey) => {
           const iterations = sortIterations(iterationsOf(project));
           const current = iterations.filter((it) => statusKey(it.status) === 'doing');
-          const stats = statsById.get(String(project.id)) || {
-            storyTotal: 0,
-            storyClosed: 0,
-            bugTotal: 0,
-            bugClosed: 0,
-          };
           const expanded = !!boardOpen[project.id];
           const active = project.status === 'doing';
           const toggle = () => setBoardOpen((prev) => Object.assign({}, prev, { [project.id]: !prev[project.id] }));
@@ -16439,6 +16448,34 @@ window.__ModuleLoader__.load({
           const currentName = current.length
             ? current[0].name + (current.length > 1 ? ' 等 ' + current.length + ' 个' : '')
             : '暂无进行中迭代';
+          const docs =
+            Array.isArray(project.links) && project.links.length
+              ? project.links
+                  .filter((doc) => doc && doc.url)
+                  .map((doc) => ({ label: doc.label || '文档地址', url: doc.url }))
+              : [
+                  project.feishuUrl ? { label: '飞书文档', url: project.feishuUrl } : null,
+                  project.matrixUrl ? { label: '功能矩阵', url: project.matrixUrl } : null,
+                ].filter(Boolean);
+          const overview = overviewById.get(String(project.id)) || {};
+          const pickStat = (key, fallbackKey) => {
+            const value = overview[key];
+            if (value !== null && value !== undefined && Number.isFinite(Number(value))) return Number(value);
+            if (fallbackKey) {
+              const fallback = project[fallbackKey];
+              if (fallback !== null && fallback !== undefined && Number.isFinite(Number(fallback))) return Number(fallback);
+            }
+            return null;
+          };
+          const rawProgress = pickStat('progress', 'progress');
+          const progress = rawProgress === null ? 0 : Math.max(0, Math.min(100, rawProgress));
+          const progressText = progress.toFixed(2) + '%';
+          const overviewCounts = [
+            { label: '需求', value: pickStat('storyCount', 'storyCount') },
+            { label: '任务', value: pickStat('taskCount', null) },
+            { label: 'Bug', value: pickStat('bugCount', null) },
+          ];
+          const countText = (value) => (value === null || value === undefined ? '—' : String(value));
           return h(
             'article',
             {
@@ -16466,43 +16503,91 @@ window.__ModuleLoader__.load({
               ),
               h(
                 'div',
-                { className: 'zt-board-card-meta' },
-                h('span', { className: 'zt-board-pm' }, '负责人 ', h('b', null, project.pm || '未指定')),
-                h('span', { className: 'zt-board-meta-dot' }, '·'),
-                h('span', null, iterations.length + ' 个迭代'),
-              ),
-              h(
-                'div',
-                { className: 'zt-board-current' + (current.length ? '' : ' zt-board-current-none') },
-                h('span', { className: 'zt-board-current-label' }, current.length ? '当前迭代' : '迭代状态'),
-                h('span', { className: 'zt-board-current-name', title: currentName }, currentName),
-                project.feishuUrl
-                  ? h(
-                      'a',
+                { className: 'zt-board-card-columns' },
+                h(
+                  'div',
+                  { className: 'zt-board-card-main' },
+                  h(
+                    'div',
+                    { className: 'zt-board-card-meta' },
+                    h('span', { className: 'zt-board-pm' }, '负责人 ', h('b', null, project.pm || '未指定')),
+                  ),
+                  h(
+                    'div',
+                    { className: 'zt-board-overview', title: '禅道项目总览' },
+                    h(
+                      'div',
                       {
-                        className: 'zt-board-feishu-link',
-                        href: project.feishuUrl,
-                        target: '_blank',
-                        rel: 'noreferrer noopener',
-                        title: project.feishuUrl,
-                        onClick: (event) => event.stopPropagation(),
-                        onKeyDown: (event) => event.stopPropagation(),
+                        className: 'zt-board-overview-ring',
+                        style: {
+                          background:
+                            'conic-gradient(var(--zt-board-progress) ' +
+                            progress.toFixed(2) +
+                            '%, var(--zt-board-track) 0)',
+                        },
+                        role: 'img',
+                        'aria-label': '总进度 ' + progressText,
                       },
-                      '飞书地址',
+                      h(
+                        'div',
+                        { className: 'zt-board-overview-ring-inner' },
+                        h('b', null, progressText),
+                        h('span', null, '总进度'),
+                      ),
+                    ),
+                    h(
+                      'div',
+                      { className: 'zt-board-overview-counts' },
+                      overviewCounts.map((item) =>
+                        h(
+                          'div',
+                          { key: item.label, className: 'zt-board-overview-count' },
+                          h('b', null, countText(item.value)),
+                          h('span', null, item.label),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                docs.length
+                  ? h(
+                      'div',
+                      { className: 'zt-board-docs', 'aria-label': '项目相关链接' },
+                      docs.map((doc, index) =>
+                        h(
+                          'a',
+                          {
+                            key: index + ':' + doc.url,
+                            className: 'zt-board-doc-link',
+                            href: doc.url,
+                            target: '_blank',
+                            rel: 'noreferrer noopener',
+                            title: doc.url,
+                            onClick: (event) => event.stopPropagation(),
+                            onKeyDown: (event) => event.stopPropagation(),
+                          },
+                          h('span', { className: 'zt-board-doc-label' }, doc.label),
+                        ),
+                      ),
                     )
                   : null,
               ),
               h(
                 'div',
-                { className: 'zt-board-stats' },
-                statBar('研发需求', stats.storyTotal, stats.storyClosed, 'story'),
-                statBar('BUG', stats.bugTotal, stats.bugClosed, 'bug'),
-              ),
-              h(
-                'div',
                 { className: 'zt-board-expand' },
-                h('span', null, expanded ? '收起迭代' : '展开迭代'),
-                h(GlyphIcon, { name: expanded ? 'chevron-up' : 'chevron-down', size: 14 }),
+                h(
+                  'span',
+                  { className: 'zt-board-expand-summary' },
+                  h('span', { className: 'zt-board-expand-label' }, current.length ? '当前迭代' : '迭代状态'),
+                  h('span', { className: 'zt-board-expand-current', title: currentName }, currentName),
+                  h('span', { className: 'zt-board-expand-count' }, '（共 ' + iterations.length + ' 个迭代）'),
+                ),
+                h(
+                  'span',
+                  { className: 'zt-board-expand-action' },
+                  h('span', null, expanded ? '收起' : '展开'),
+                  h(GlyphIcon, { name: expanded ? 'chevron-up' : 'chevron-down', size: 14 }),
+                ),
               ),
             ),
             expanded
@@ -22535,9 +22620,9 @@ body[data-ds-dark-theme] .zt-root .zt-assign-toast-head{color:#f0d9a8}
 .zt-tree::-webkit-scrollbar-thumb,.zt-table-wrap::-webkit-scrollbar-thumb,.zt-chat::-webkit-scrollbar-thumb,.zt-input::-webkit-scrollbar-thumb{background:var(--td-scrollbar-color);border-radius:11px}
 .zt-tree::-webkit-scrollbar-thumb:hover,.zt-table-wrap::-webkit-scrollbar-thumb:hover,.zt-chat::-webkit-scrollbar-thumb:hover,.zt-input::-webkit-scrollbar-thumb:hover{background:var(--td-scrollbar-hover-color)}
 .zt-tree::-webkit-scrollbar-track,.zt-table-wrap::-webkit-scrollbar-track,.zt-chat::-webkit-scrollbar-track,.zt-input::-webkit-scrollbar-track{background:transparent}
-.zt-main-board{overflow:auto;overflow-x:hidden;scrollbar-gutter:stable;background:#f5f6f8;--zt-board-project:#3b7ff6;--zt-board-product:#18a884;--zt-board-bug:#d54941;--zt-board-track:#e9edf5}
+.zt-main-board{overflow:auto;overflow-x:hidden;scrollbar-gutter:stable;background:#f5f6f8;--zt-board-project:#3b7ff6;--zt-board-product:#18a884;--zt-board-bug:#d54941;--zt-board-progress:#7aa7ff;--zt-board-track:#e9edf5}
 .zt-main-board .zt-main-head,.zt-main-board .zt-table-wrap,.zt-main-board .zt-main-dragstrip{display:none}
-body[data-ds-dark-theme] .zt-main-board{background:var(--td-bg-color-page);--zt-board-project:#6aa2ff;--zt-board-product:#3ecf9a;--zt-board-bug:#e06b70;--zt-board-track:#343434}
+body[data-ds-dark-theme] .zt-main-board{background:var(--td-bg-color-page);--zt-board-project:#6aa2ff;--zt-board-product:#3ecf9a;--zt-board-bug:#e06b70;--zt-board-progress:#8ab4ff;--zt-board-track:#343434}
 .zt-board{padding:20px 24px 32px}
 .zt-board-inner{max-width:1480px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
 .zt-board-header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin:-20px -24px 0;padding:20px 24px 0;-webkit-app-region:drag;user-select:none}
@@ -22586,17 +22671,26 @@ body[data-ds-dark-theme] .zt-main-board{background:var(--td-bg-color-page);--zt-
 .zt-board-card-inactive .zt-board-card-head{opacity:.78}
 .zt-board-card-head{padding:18px 18px 16px;cursor:pointer;outline:none}
 .zt-board-card-head:focus-visible{box-shadow:inset 0 0 0 2px var(--td-brand-color-focus)}
-.zt-board-card-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;min-width:0}
+.zt-board-card-columns{display:flex;align-items:stretch;flex-wrap:nowrap;gap:12px;min-width:0}
+.zt-board-card-main{flex:1 1 0;min-width:0}
+.zt-board-card-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;min-width:0;padding-bottom:8px;border-bottom:1px solid var(--td-component-stroke);margin-bottom:2px}
 .zt-board-card-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px;line-height:22px;font-weight:600;color:var(--td-text-color-primary)}
 .zt-board-card-meta{display:flex;align-items:center;gap:6px;margin-top:8px;overflow:hidden;font-size:13px;line-height:19px;color:var(--td-text-color-secondary);white-space:nowrap}
 .zt-board-card-meta b{color:var(--td-text-color-primary);font-weight:500}
-.zt-board-meta-dot{color:var(--td-text-color-placeholder)}
-.zt-board-current{display:flex;align-items:center;gap:6px;min-width:0;margin-top:8px;font-size:13px;line-height:19px}
-.zt-board-current-label{flex:0 0 auto;color:var(--td-text-color-placeholder)}
-.zt-board-current-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--td-text-color-primary);font-weight:500}
-.zt-board-current-none .zt-board-current-name{color:var(--td-text-color-placeholder);font-weight:400}
-.zt-board-feishu-link{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;margin-left:auto;height:26px;padding:0 11px;border-radius:999px;background:var(--td-brand-color-light);color:var(--td-brand-color);font-size:13px;line-height:26px;font-weight:500;text-decoration:none;white-space:nowrap}
-.zt-board-feishu-link:hover{background:var(--td-brand-color);color:#fff}
+.zt-board-overview{display:flex;align-items:center;gap:12px;min-width:0;margin-top:12px;padding:0;border:0;border-radius:0;background:transparent}
+.zt-board-overview-ring{position:relative;display:flex;align-items:center;justify-content:center;flex:0 0 84px;width:84px;height:84px;min-width:84px;max-width:84px;min-height:84px;max-height:84px;aspect-ratio:1/1;box-sizing:border-box;border-radius:50%;overflow:hidden}
+.zt-board-overview-ring-inner{display:flex;flex:0 0 auto;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:72px;height:72px;min-width:72px;min-height:72px;aspect-ratio:1/1;box-sizing:border-box;border-radius:50%;background:var(--td-bg-color-container)}
+.zt-board-overview-ring-inner b{font-size:15px;line-height:18px;font-weight:600;color:var(--td-text-color-primary);font-variant-numeric:tabular-nums;white-space:nowrap}
+.zt-board-overview-ring-inner span{font-size:11px;line-height:15px;color:var(--td-text-color-placeholder)}
+.zt-board-overview-counts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));flex:1 1 auto;min-width:0;border:1px solid var(--td-component-stroke);border-radius:10px;background:var(--td-bg-color-container);overflow:hidden}
+.zt-board-overview-count{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-width:0;padding:8px 4px;border-left:1px solid var(--td-component-stroke)}
+.zt-board-overview-count:first-child{border-left:0}
+.zt-board-overview-count b{font-size:16px;line-height:20px;font-weight:600;color:var(--td-text-color-primary);font-variant-numeric:tabular-nums}
+.zt-board-overview-count span{font-size:11px;line-height:16px;color:var(--td-text-color-secondary)}
+.zt-board-docs{display:flex;flex:0 0 120px;flex-direction:column;gap:2px;min-width:120px;max-width:150px;padding:8px 0 0 12px;border-left:1px solid var(--td-component-stroke)}
+.zt-board-doc-link{display:inline-flex;align-items:center;width:fit-content;max-width:100%;padding:5px 0;font-size:13px;line-height:20px;font-weight:500;color:var(--td-brand-color);text-decoration:none;white-space:nowrap}
+.zt-board-doc-link:hover{text-decoration:underline}
+.zt-board-doc-label{overflow:hidden;text-overflow:ellipsis}
 .zt-board-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:18px}
 .zt-board-stat{min-width:0}
 .zt-board-stat-head{display:flex;align-items:baseline;justify-content:space-between;gap:6px;font-size:12px;line-height:18px;color:var(--td-text-color-secondary);white-space:nowrap}
@@ -22607,7 +22701,12 @@ body[data-ds-dark-theme] .zt-main-board{background:var(--td-bg-color-page);--zt-
 .zt-board-bar{height:6px;margin-top:8px;overflow:hidden;border-radius:999px;background:var(--zt-board-track)}
 .zt-board-bar>span{display:block;height:100%;border-radius:999px;background:var(--zt-board-project)}
 .zt-board-stat-bug .zt-board-bar>span{background:var(--zt-board-bug)}
-.zt-board-expand{display:flex;align-items:center;justify-content:center;gap:4px;margin-top:16px;padding-top:12px;border-top:1px solid var(--td-component-stroke);font-size:12px;line-height:18px;color:var(--td-brand-color)}
+.zt-board-expand{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:16px;padding-top:12px;border-top:1px solid var(--td-component-stroke);font-size:12px;line-height:18px}
+.zt-board-expand-summary{display:flex;align-items:center;gap:4px;min-width:0;flex:1 1 auto}
+.zt-board-expand-label{flex:0 0 auto;color:var(--td-text-color-placeholder)}
+.zt-board-expand-current{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--td-text-color-primary);font-size:13px;line-height:19px;font-weight:500}
+.zt-board-expand-count{flex:0 0 auto;color:var(--td-text-color-placeholder)}
+.zt-board-expand-action{display:inline-flex;align-items:center;gap:2px;flex:0 0 auto;color:var(--td-brand-color)}
 .zt-board-iters{display:flex;flex-direction:column;gap:4px;padding:8px;border-top:1px solid var(--td-component-stroke);background:var(--td-bg-color-secondarycontainer)}
 .zt-board-iter{display:flex;align-items:center;justify-content:space-between;gap:6px 10px;flex-wrap:wrap;width:100%;padding:10px 12px;border:0;border-radius:9px;background:transparent;color:inherit;text-align:left;cursor:pointer;font:inherit}
 .zt-board-iter:hover{background:var(--td-bg-color-container)}

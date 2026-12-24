@@ -1,7 +1,7 @@
 {
-  "version": "0.2.51",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.51.zip",
-  "notes": "BI 看板新增项目名称搜索；成员看板内置演示评级数据。",
-  "sha256": "ffe3c836f491d88e06b39b564e05566e91b5f20fd345a9c2217de491043f5342",
-  "size": 927574
+  "version": "0.2.52",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.52.zip",
+  "notes": "BI 项目卡片新增禅道总进度/需求/任务/Bug 总览，项目描述链接固定在右侧展示；脱敏内置成员评级示例。",
+  "sha256": "21dbdcb5b58d049a7fe4b85594504cc8dda23e44a8428abb0a55e3813861f974",
+  "size": 928157
 }
