@@ -1,7 +1,7 @@
 {
-  "version": "0.2.54",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.54.zip",
-  "notes": "成员看板支持按月/季度/半年/年度自动或手动能力评估，评估历史可查看并对比八维雷达与各维度变化；优化成员看板加载速度与头像按需加载。",
-  "sha256": "0d0c2dd85a6ea71523b1b08937807948aed5a7789322d3eb8808deb20845ab90",
-  "size": 938260
+  "version": "0.2.55",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.55.zip",
+  "notes": "设置中新增左侧栏模块显示/隐藏；BI 视图移除顶部汇总统计行。",
+  "sha256": "3d1ab6848a124aff352759cd34f7771339b91cc55225c3a8a4e39f59cbeae1c9",
+  "size": 939193
 }

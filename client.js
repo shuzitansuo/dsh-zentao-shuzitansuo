@@ -469,6 +469,7 @@ window.__ModuleLoader__.load({
     // user-defined order; kept in localStorage so reloads and next launches
     // retain it.
     const NAV_ORDER_KEY = 'dsh-zentao-nav-order-v1';
+    const NAV_HIDDEN_KEY = 'dsh-zentao-nav-hidden-v1';
     const NAV_ORDER_DEFAULT = ['dashboard', 'board', 'members', 'calendar', 'list', 'iterations', 'team', 'stories', 'bugs'];
     const NAV_ITEM_DEFS = {
       dashboard: { label: '仪表盘' },
@@ -516,6 +517,40 @@ window.__ModuleLoader__.load({
         /* ignore */
       }
       return NAV_ORDER_DEFAULT.slice();
+    }
+
+    function loadHiddenNavKeys() {
+      try {
+        const raw = localStorage.getItem(NAV_HIDDEN_KEY);
+        const parsed = raw ? JSON.parse(raw) : null;
+        if (Array.isArray(parsed)) {
+          const hidden = Array.from(
+            new Set(parsed.filter((key) => NAV_ORDER_DEFAULT.includes(key))),
+          );
+          if (hidden.length < NAV_ORDER_DEFAULT.length) return hidden;
+        }
+      } catch (error) {
+        /* storage may be unavailable */
+      }
+      return [];
+    }
+
+    function saveHiddenNavKeys(keys) {
+      try {
+        localStorage.setItem(NAV_HIDDEN_KEY, JSON.stringify(Array.from(new Set(keys || []))));
+      } catch (error) {
+        /* storage may be unavailable */
+      }
+    }
+
+    function firstVisibleNavKey(hidden, options) {
+      const hiddenSet = new Set(hidden || []);
+      const excludeMembers = Boolean(options && options.excludeMembers);
+      return (
+        loadNavOrder().find(
+          (key) => !hiddenSet.has(key) && (!excludeMembers || key !== 'members'),
+        ) || 'dashboard'
+      );
     }
 
 
@@ -2364,11 +2399,16 @@ window.__ModuleLoader__.load({
       const [items, setItems] = useState({ story: [], bug: [], task: [], testtask: [], report: [] });
       // 从今日待办提醒进入时直接落到「全员任务」；否则恢复本次会话视图，再退回系统设置的默认视图。
       const [view, setView] = useState(() => {
-        if (initialReminder) return 'team';
-        if (DEFAULT_VIEW_OPTIONS.some((item) => item.value === bootSessionView)) return bootSessionView;
-        return loadDefaultView();
+        const hidden = loadHiddenNavKeys();
+        if (initialReminder) return hidden.includes('team') ? firstVisibleNavKey(hidden) : 'team';
+        const desired =
+          DEFAULT_VIEW_OPTIONS.some((item) => item.value === bootSessionView)
+            ? bootSessionView
+            : loadDefaultView();
+        return hidden.includes(desired) ? firstVisibleNavKey(hidden) : desired;
       });
       const [navOrder, setNavOrder] = useState(loadNavOrder);
+      const [hiddenNavKeys, setHiddenNavKeys] = useState(loadHiddenNavKeys);
       const [navDraggingKey, setNavDraggingKey] = useState('');
       const navOrderRef = useRef(navOrder);
       const navDragSuppressClickRef = useRef(false);
@@ -7222,9 +7262,11 @@ window.__ModuleLoader__.load({
       }, [view, isTopUser, teamTasks.loaded, teamTasks.loading, loadTeamTasks, teamStories.loaded, teamStories.loading, teamStories.error, loadTeamStories, teamBugs.loaded, teamBugs.loading, teamBugs.error, loadTeamBugs, teamIterations.loaded, teamIterations.loading, teamIterations.error, loadTeamIterations, projectStats.loaded, projectStats.loading, projectStats.error, loadProjectStats, memberBoard.loading, memberBoard.loaded, loadMemberBoard]);
       useEffect(() => {
         if (view === 'members' && teamBrief.data && teamBrief.data.isTop !== true) {
-          setView('dashboard');
+          const hidden = hiddenNavKeys.concat('members');
+          const next = firstVisibleNavKey(hidden, { excludeMembers: true });
+          setView(next);
         }
-      }, [view, teamBrief.data]);
+      }, [view, teamBrief.data, hiddenNavKeys]);
       useEffect(() => {
         if (!memberDetail) return undefined;
         const onKey = (event) => {
@@ -7289,6 +7331,33 @@ window.__ModuleLoader__.load({
         // 需求列表走服务端缓存（stale-while-revalidate），进视图先秒开，需要新数据用刷新按钮
         if (next === 'stories' && !teamStories.loaded) loadTeamStories(false);
         if (next === 'bugs') loadTeamBugs(true);
+      };
+
+      const visibleNavKeys = (hidden = hiddenNavKeys) =>
+        navOrder.filter(
+          (key) =>
+            NAV_ITEM_DEFS[key] &&
+            !hidden.includes(key) &&
+            (key !== 'members' || isTopUser),
+        );
+
+      const toggleNavVisibility = (key) => {
+        if (!NAV_ITEM_DEFS[key]) return;
+        if (key === 'members' && !isTopUser) return;
+        const currentlyHidden = hiddenNavKeys.includes(key);
+        if (!currentlyHidden && visibleNavKeys().length <= 1) return;
+        const next = currentlyHidden
+          ? hiddenNavKeys.filter((item) => item !== key)
+          : hiddenNavKeys.concat(key);
+        setHiddenNavKeys(next);
+        saveHiddenNavKeys(next);
+        if (!currentlyHidden && key === view) {
+          switchView(firstVisibleNavKey(next, { excludeMembers: !isTopUser }));
+        }
+        if (!currentlyHidden && settingsForm.defaultView === key) {
+          const nextDefault = firstVisibleNavKey(next, { excludeMembers: !isTopUser });
+          setSettingsForm((prev) => Object.assign({}, prev, { defaultView: nextDefault }));
+        }
       };
 
       const saveNavOrder = (order) => {
@@ -16952,19 +17021,6 @@ window.__ModuleLoader__.load({
         const selectedStatusLabel =
           (statusTabs.find((tab) => tab.key === boardStatus) || statusTabs[0]).label;
         const doingIterations = allIterations.filter((it) => statusKey(it.status) === 'doing');
-        const totals = projects.reduce(
-          (sum, project) => {
-            const stats = statsById.get(String(project.id));
-            if (stats) {
-              sum.storyTotal += stats.storyTotal;
-              sum.storyClosed += stats.storyClosed;
-              sum.bugTotal += stats.bugTotal;
-              sum.bugClosed += stats.bugClosed;
-            }
-            return sum;
-          },
-          { storyTotal: 0, storyClosed: 0, bugTotal: 0, bugClosed: 0 },
-        );
         const activeProjects = projects.filter((project) => project.status === 'doing');
         const busy = teamIterations.loading || teamStories.loading || teamBugs.loading || projectStats.loading;
         const errors = [treeError, teamIterations.error, teamStories.error, teamBugs.error, projectStats.error].filter(Boolean);
@@ -17366,28 +17422,6 @@ window.__ModuleLoader__.load({
                 allIterations.length,
                 'var(--td-brand-color)',
                 '迭代',
-              ),
-            ),
-            h(
-              'div',
-              { className: 'zt-board-totals' },
-              h(
-                'span',
-                { className: 'zt-board-total' },
-                '研发需求 ', h('b', null, String(totals.storyTotal)),
-                ' · 已关闭 ', h('b', null, String(totals.storyClosed)),
-              ),
-              h(
-                'span',
-                { className: 'zt-board-total' },
-                'BUG ', h('b', null, String(totals.bugTotal)),
-                ' · 已关闭 ', h('b', null, String(totals.bugClosed)),
-              ),
-              h(
-                'span',
-                { className: 'zt-board-total' },
-                '迭代 ', h('b', null, String(allIterations.length)),
-                ' · 进行中 ', h('b', null, String(doingIterations.length)),
               ),
             ),
             h(
@@ -19764,7 +19798,56 @@ window.__ModuleLoader__.load({
                                   'div',
                                   { key: 'heading', className: 'zt-settings-heading' },
                                   h('div', { className: 'zt-settings-title' }, '提醒与界面'),
-                                  h('div', { className: 'zt-settings-sub' }, '设置启动提醒与默认打开的页面。'),
+                                  h('div', { className: 'zt-settings-sub' }, '设置启动提醒、左侧栏模块与默认打开的页面。'),
+                                ),
+                                h(
+                                  'div',
+                                  { key: 'nav-visibility', className: 'zt-nav-visibility' },
+                                  h(
+                                    'div',
+                                    { className: 'zt-settings-heading' },
+                                    h('div', { className: 'zt-settings-title' }, '左侧栏模块'),
+                                    h('div', { className: 'zt-settings-sub' }, '选择在左侧导航中显示的模块，至少保留一个显示的模块。'),
+                                  ),
+                                  h(
+                                    'div',
+                                    { className: 'zt-nav-visibility-list' },
+                                    NAV_ORDER_DEFAULT.map((key) => {
+                                      const def = NAV_ITEM_DEFS[key];
+                                      const locked = key === 'members' && !isTopUser;
+                                      const visible = !locked && !hiddenNavKeys.includes(key);
+                                      const lastVisible = visible && visibleNavKeys().length <= 1;
+                                      return h(
+                                        'div',
+                                        { key, className: 'zt-nav-visibility-row' },
+                                        h(
+                                          'span',
+                                          { className: 'zt-nav-visibility-name' },
+                                          def.label + (locked ? '（仅高层管理）' : ''),
+                                        ),
+                                        h(
+                                          'button',
+                                          {
+                                            className: 'zt-switch' + (visible ? ' zt-switch-on' : ''),
+                                            type: 'button',
+                                            role: 'switch',
+                                            'aria-checked': visible ? 'true' : 'false',
+                                            'aria-label': def.label + ' 左侧栏显示',
+                                            title: locked
+                                              ? '仅高层管理可见'
+                                              : lastVisible
+                                                ? '至少保留一个显示的模块'
+                                                : visible
+                                                  ? '点击隐藏'
+                                                  : '点击显示',
+                                            disabled: locked || lastVisible,
+                                            onClick: () => toggleNavVisibility(key),
+                                          },
+                                          h('span', { className: 'zt-switch-handle', 'aria-hidden': true }),
+                                        ),
+                                      );
+                                    }),
+                                  ),
                                 ),
                                 h(
                                   'div',
@@ -19920,7 +20003,10 @@ window.__ModuleLoader__.load({
           'nav',
           { className: 'zt-nav' + (navDraggingKey ? ' zt-nav-dragging' : ''), 'aria-label': '页面切换' },
           h('div', { className: 'zt-nav-spacer', 'aria-hidden': true }),
-          ...navOrder.filter((key) => key !== 'members' || isTopUser).map((key) => {
+          ...navOrder
+            .filter((key) => key !== 'members' || isTopUser)
+            .filter((key) => !hiddenNavKeys.includes(key))
+            .map((key) => {
             const def = NAV_ITEM_DEFS[key];
             if (!def) return null;
             return h(
@@ -19942,7 +20028,7 @@ window.__ModuleLoader__.load({
               key === 'dashboard' ? h(Icon, { size: 20 }) : h(GlyphIcon, { name: def.glyph, size: 20 }),
               h('span', null, def.label),
             );
-          }),
+            }),
           view === 'list'
             ? h(
                 'button',
@@ -21890,6 +21976,11 @@ body[data-ds-dark-theme] .zt-root .zt-nav-btn-active,body[data-ds-dark-theme] .z
 .zt-tree-search-input::placeholder{color:var(--td-text-color-placeholder)}
 .zt-tree-search-input::-webkit-search-cancel-button,.zt-tree-search-input::-webkit-search-decoration{-webkit-appearance:none;appearance:none}
 .zt-setting-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:11px 0;border-top:1px solid var(--td-component-border)}
+.zt-nav-visibility{display:flex;flex-direction:column;gap:8px;padding-bottom:4px;border-bottom:1px solid var(--td-component-border)}
+.zt-nav-visibility-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 20px}
+.zt-nav-visibility-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:36px;padding:7px 0;border-top:1px solid var(--td-component-border)}
+.zt-nav-visibility-name{min-width:0;font:var(--td-font-body-medium);color:var(--td-text-color-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.zt-switch:disabled{opacity:.45;cursor:not-allowed}
 .zt-setting-copy{min-width:0}
 .zt-setting-label{font:var(--td-font-body-medium);font-weight:500;color:var(--td-text-color-primary)}
 .zt-setting-desc{margin-top:3px;font-size:12px;line-height:1.5;color:var(--td-text-color-secondary)}
@@ -22775,7 +22866,7 @@ body[data-ds-dark-theme] .zt-root .zt-day-detail{background:var(--td-bg-color-co
 .zt-settings-sep{color:var(--td-text-color-placeholder);opacity:.6}
 .zt-settings-link{color:var(--td-text-color-brand);text-decoration:none;border-bottom:1px dashed transparent}
 .zt-settings-link:hover{text-decoration:underline}
-@media (max-width:640px){.zt-settings-layout{grid-template-columns:132px minmax(0,1fr)}.zt-settings-panel{padding:14px 16px 8px}}
+@media (max-width:640px){.zt-settings-layout{grid-template-columns:132px minmax(0,1fr)}.zt-settings-panel{padding:14px 16px 8px}.zt-nav-visibility-list{grid-template-columns:1fr}}
 .zt-task-modal-tabs{display:flex;gap:4px;padding:10px 24px 0;margin-top:8px;border-bottom:1px solid var(--td-component-stroke)}
 .zt-task-modal-tab{position:relative;height:34px;padding:0 12px;border:0;background:transparent;color:var(--td-text-color-secondary);cursor:pointer;font:var(--td-font-body-medium);font-size:13px;white-space:nowrap}
 .zt-task-modal-tab:hover{color:var(--td-text-color-primary)}
@@ -23284,9 +23375,6 @@ body[data-ds-dark-theme] .zt-main-board{background:var(--td-bg-color-page);--zt-
 .zt-board-kpi-value{margin-top:2px;font-size:12px;line-height:26px;color:var(--td-text-color-secondary);white-space:nowrap}
 .zt-board-kpi-value b{margin-right:4px;font-size:26px;line-height:24px;font-weight:600;color:var(--td-text-color-primary);font-variant-numeric:tabular-nums}
 .zt-board-kpi-sub{margin-top:2px;font-size:11px;line-height:16px;color:var(--td-text-color-placeholder)}
-.zt-board-totals{display:flex;flex-wrap:wrap;gap:8px}
-.zt-board-total{display:inline-flex;align-items:center;gap:4px;height:28px;padding:0 10px;border-radius:999px;background:var(--td-bg-color-secondarycontainer);color:var(--td-text-color-secondary);font-size:12px;white-space:nowrap}
-.zt-board-total b{color:var(--td-text-color-primary);font-variant-numeric:tabular-nums}
 .zt-board-tabs{display:flex;align-items:center;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--td-component-stroke)}
 .zt-board-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--td-component-stroke)}
 .zt-board-toolbar .zt-board-tabs{border-bottom:0;flex:1 1 auto;min-width:0}
