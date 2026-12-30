@@ -2478,6 +2478,7 @@ window.__ModuleLoader__.load({
       const [boardOwner, setBoardOwner] = useState('all');
       const [boardStartFrom, setBoardStartFrom] = useState('');
       const [boardStartTo, setBoardStartTo] = useState('');
+      const [boardDelayed, setBoardDelayed] = useState('all');
       const [projectStats, setProjectStats] = useState({ items: [], loading: false, loaded: false, error: '' });
       const projectStatsSeqRef = useRef(0);
       const [memberBoard, setMemberBoard] = useState({ data: null, loading: false, error: '', loaded: false });
@@ -5415,6 +5416,11 @@ window.__ModuleLoader__.load({
           stopPropagation() {},
           currentTarget: { getBoundingClientRect: () => rect },
         };
+        if (action === 'edit') {
+          setCalendarTaskMenu(null);
+          openTaskEditModal(menu.task);
+          return;
+        }
         if (action === 'execution') {
           setCalendarTaskMenu(null);
           openTaskIterPicker(menu.task);
@@ -5467,10 +5473,29 @@ window.__ModuleLoader__.load({
             refreshes.push(Promise.resolve(loadItems(selection.executionId, true, tab)).catch(() => null));
           }
           if (view === 'team') {
-            teamFreshAtRef.current = 0;
+            const deletedId = String(pending.task.id);
+            setTeamTasks((prev) => {
+              const rows = Array.isArray(prev.rows) ? prev.rows : [];
+              if (!rows.some((row) => String(row.id) === deletedId)) return prev;
+              const countKey = teamTab === 'closed' ? 'closed' : 'open';
+              const tabCounts = Object.assign({ open: 0, closed: 0 }, prev.tabCounts || {});
+              tabCounts[countKey] = Math.max(0, Number(tabCounts[countKey]) - 1);
+              return Object.assign({}, prev, {
+                rows: rows.filter((row) => String(row.id) !== deletedId),
+                total: Math.max(0, Number(prev.total || 0) - 1),
+                tabCounts,
+              });
+            });
             refreshes.push(
               Promise.resolve(
-                loadTeamTasks(true, { tab: teamTab, filters: teamFilters, sort: teamSort, page: teamPage, pageSize: teamPageSize }),
+                loadTeamTasks(false, {
+                  tab: teamTab,
+                  filters: teamFilters,
+                  sort: teamSort,
+                  page: teamPage,
+                  pageSize: teamPageSize,
+                  force: true,
+                }),
               ).catch(() => null),
             );
           }
@@ -6293,6 +6318,127 @@ window.__ModuleLoader__.load({
         }
       };
 
+      const openTaskEditModal = async (task) => {
+        if (!task || !task.id) return;
+        const taskId = String(task.id);
+        const fallbackDate = (() => {
+          const now = new Date();
+          return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        })();
+        setTaskModal({
+          editingId: taskId,
+          tab: 'single',
+          title: task.title || '',
+          description: '',
+          batchText: '',
+          batchAnalyzedText: '',
+          batchRows: [],
+          batchUsers: {},
+          batchAnalyzing: false,
+          batchProgress: '',
+          deadline: task.deadline || task.estStarted || fallbackDate,
+          startTime: null,
+          dayView: false,
+          priority: '3',
+          executionId: String(task.execution || task.executionId || ''),
+          iterationPicked: true,
+          projectId: Number(task.project || task.projectId) || 0,
+          assignedTo: String(task.assignedToAccount || task.assignedTo || ''),
+          preferredAssignee: '',
+          assigneePicked: true,
+          iterationOpen: false,
+          iterationQuery: '',
+          assigneeOpen: false,
+          storyOpen: false,
+          storyQuery: '',
+          storyId: '',
+          stories: [],
+          loadingStories: false,
+          users: [],
+          iterations: [],
+          loading: true,
+          loadingUsers: true,
+          submitting: false,
+          error: '',
+          original: {
+            title: task.title || '',
+            description: '',
+            deadline: task.deadline || task.estStarted || '',
+            estStarted: task.estStarted || '',
+            priority: '3',
+            executionId: String(task.execution || task.executionId || ''),
+            assignedTo: String(task.assignedToAccount || task.assignedTo || ''),
+          },
+        });
+        try {
+          const payload = await fetchDayTaskPayload(taskId);
+          const detail = payload.task || {};
+          const rawIterations = Array.isArray(payload.iterations) ? payload.iterations : [];
+          const iterations = rawIterations
+            .map((option) => {
+              const rawLabel = String(option.label || '');
+              const parts = rawLabel.split(' / ');
+              const projectName = parts.length > 1 ? parts.slice(0, -1).join(' / ') : '';
+              const name = parts.length > 1 ? parts[parts.length - 1] : rawLabel;
+              return {
+                id: Number(option.value != null ? option.value : option.id),
+                name: name || rawLabel || '迭代',
+                projectName,
+                status: option.status || 'doing',
+                statusText: option.statusText || '',
+                projectId: 0,
+              };
+            })
+            .filter((item) => Number.isFinite(item.id) && item.id > 0);
+          const currentExecutionId = String(detail.execution || task.execution || task.executionId || '');
+          if (currentExecutionId && !iterations.some((item) => String(item.id) === currentExecutionId)) {
+            iterations.unshift({
+              id: Number(currentExecutionId),
+              name: detail.executionName || task.executionName || '当前迭代',
+              projectName: '',
+              status: 'doing',
+              statusText: '',
+              projectId: Number(detail.project || task.project || task.projectId) || 0,
+            });
+          }
+          const users = (Array.isArray(payload.users) ? payload.users : []).map((user) => ({
+            value: String(user.value != null ? user.value : user.account || ''),
+            label: String(user.label || user.name || user.value || user.account || ''),
+          })).filter((user) => user.value);
+          const assignedTo = String(detail.assignedTo || task.assignedToAccount || task.assignedTo || '');
+          if (assignedTo && !users.some((user) => user.value === assignedTo)) {
+            users.unshift({ value: assignedTo, label: detail.assignedToRealName || assignedTo });
+          }
+          const next = {
+            title: detail.title || task.title || '',
+            description: detail.descText || '',
+            deadline: detail.deadline || task.deadline || task.estStarted || '',
+            estStarted: detail.estStarted || task.estStarted || '',
+            priority: String(detail.priority || 3),
+            executionId: currentExecutionId,
+            projectId: Number(detail.project || task.project || task.projectId) || 0,
+            assignedTo,
+          };
+          setTaskModal((prev) =>
+            prev && String(prev.editingId) === taskId
+              ? Object.assign({}, prev, next, {
+                  users,
+                  iterations,
+                  loading: false,
+                  loadingUsers: false,
+                  original: Object.assign({}, next),
+                })
+              : prev,
+          );
+        } catch (error) {
+          setTaskModal((prev) =>
+            prev && String(prev.editingId) === taskId
+              ? Object.assign({}, prev, { loading: false, loadingUsers: false, error: error.message })
+              : prev,
+          );
+        }
+      };
+
       const loadTaskModalUsers = async (executionId) => {
         if (!executionId) return;
         setTaskModal((prev) => (prev ? Object.assign({}, prev, { loadingUsers: true }) : prev));
@@ -6332,6 +6478,90 @@ window.__ModuleLoader__.load({
         const title = String(taskModal.title || '').trim();
         if (!title) {
           setTaskModal((prev) => (prev ? Object.assign({}, prev, { error: '请填写任务标题' }) : prev));
+          return;
+        }
+        if (taskModal.editingId) {
+          const original = taskModal.original || {};
+          const originalTitle = String(original.title || '');
+          const originalDescription = String(original.description || '');
+          const originalDeadline = String(original.deadline || '');
+          const originalPriority = String(original.priority || 3);
+          const originalExecutionId = String(original.executionId || '');
+          const originalAssignedTo = String(original.assignedTo || '');
+          const originalEstStarted = String(original.estStarted || '');
+          const description = String(taskModal.description || '');
+          const deadline = String(taskModal.deadline || '').trim();
+          const priority = String(taskModal.priority || 3);
+          const executionId = String(taskModal.executionId || '');
+          const assignedTo = String(taskModal.assignedTo || '');
+          if (!executionId) {
+            setTaskModal((prev) => (prev ? Object.assign({}, prev, { error: '请选择迭代' }) : prev));
+            return;
+          }
+          if (!deadline) {
+            setTaskModal((prev) => (prev ? Object.assign({}, prev, { error: '请选择截止日期' }) : prev));
+            return;
+          }
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(deadline)) {
+            setTaskModal((prev) => (prev ? Object.assign({}, prev, { error: '截止日期格式应为 YYYY-MM-DD' }) : prev));
+            return;
+          }
+          setTaskModal((prev) => (prev ? Object.assign({}, prev, { submitting: true, error: '' }) : prev));
+          try {
+            const id = Number(taskModal.editingId);
+            const post = async (path, payload, fallback) => {
+              const res = await api(path, {
+                method: 'POST',
+                headers: Object.assign({}, HEADERS, { 'content-type': 'application/json' }),
+                body: JSON.stringify(payload),
+              }).catch((error) => ({ ok: false, error: error.message }));
+              if (!res || !res.ok) throw new Error((res && res.error) || fallback);
+              return res;
+            };
+            const selectedIteration = (taskModal.iterations || []).find((item) => String(item.id) === executionId);
+            if (executionId !== originalExecutionId) {
+              await post('/zentao/api/task-execution', { id, executionId: Number(executionId) }, '调整所属迭代失败');
+            }
+            if (title !== originalTitle) {
+              await post('/zentao/api/task-rename', { id, name: title }, '修改任务标题失败');
+            }
+            if (description !== originalDescription) {
+              await post('/zentao/api/task-desc', { id, description }, '保存任务描述失败');
+            }
+            if (assignedTo !== originalAssignedTo) {
+              await post('/zentao/api/task-assignee', { id, assignedTo }, '修改指派人失败');
+            }
+            if (priority !== originalPriority) {
+              await post('/zentao/api/task-priority', { id, priority: Number(priority) }, '修改优先级失败');
+            }
+            if (deadline !== originalDeadline) {
+              await post('/zentao/api/task-deadline', { id, deadline }, '修改截止日期失败');
+            }
+            const selectedUser = (taskModal.users || []).find((user) => String(user.value) === assignedTo);
+            const localPatch = {
+              title,
+              deadline,
+              priority: Number(priority) || 3,
+              execution: Number(executionId),
+              executionId: Number(executionId),
+              assignedTo: selectedUser ? selectedUser.label : assignedTo,
+              assignedToAccount: assignedTo,
+            };
+            if (selectedIteration && selectedIteration.name) localPatch.executionName = selectedIteration.name;
+            if (deadline !== originalDeadline && originalEstStarted && deadline < originalEstStarted) {
+              localPatch.estStarted = deadline;
+            }
+            dayDetailCacheRef.current.delete(String(id));
+            patchLocalTask(id, localPatch);
+            setTaskModal(null);
+            setActionError('已保存任务「' + title + '」');
+            loadMyTasks(true);
+            loadDashboard(true);
+            if (selection.executionId) loadItems(selection.executionId, true);
+            if (dayTaskId && String(dayTaskId) === String(id)) refreshDayTaskDetail(id);
+          } catch (error) {
+            setTaskModal((prev) => (prev ? Object.assign({}, prev, { submitting: false, error: error.message }) : prev));
+          }
           return;
         }
         const iteration = (taskModal.iterations || []).find((item) => item.id === Number(taskModal.executionId));
@@ -7152,7 +7382,29 @@ window.__ModuleLoader__.load({
             setTeamSelected([]);
             if (patch.delete) setActionError('已删除 ' + res.updated + ' 个任务');
           }
-          await loadTeamTasks(true, {
+          if (patch.delete) {
+            const failedIds = new Set(failed.map((item) => String(item.id)));
+            const deletedIds = new Set(
+              targets.filter((id) => !failedIds.has(String(id))).map((id) => String(id)),
+            );
+            if (deletedIds.size) {
+              deletedIds.forEach((id) => deletedTaskIdsRef.current.add(id));
+              setTeamTasks((prev) => {
+                const rows = Array.isArray(prev.rows) ? prev.rows : [];
+                const removed = rows.filter((row) => deletedIds.has(String(row.id))).length;
+                if (!removed) return prev;
+                const countKey = teamTab === 'closed' ? 'closed' : 'open';
+                const tabCounts = Object.assign({ open: 0, closed: 0 }, prev.tabCounts || {});
+                tabCounts[countKey] = Math.max(0, Number(tabCounts[countKey]) - removed);
+                return Object.assign({}, prev, {
+                  rows: rows.filter((row) => !deletedIds.has(String(row.id))),
+                  total: Math.max(0, Number(prev.total || 0) - removed),
+                  tabCounts,
+                });
+              });
+            }
+          }
+          await loadTeamTasks(false, {
             tab: teamTab,
             filters: teamTab === 'closed' ? closedFilters : teamFilters,
             page: teamTab === 'closed' ? closedPage : teamPage,
@@ -11586,7 +11838,7 @@ window.__ModuleLoader__.load({
           {
             className: 'zt-modal-dialog',
             ref: modalDialogRef,
-            'aria-label': '新建任务',
+            'aria-label': taskModal.editingId ? '编辑任务' : '新建任务',
             onCancel: (event) => {
               event.preventDefault();
               setTaskModal(null);
@@ -11595,23 +11847,25 @@ window.__ModuleLoader__.load({
           h(
             'div',
             {
-              className: 'zt-modal' + (taskModal.tab === 'batch' ? ' zt-modal-batch' : ''),
+              className: 'zt-modal' + (taskModal.tab === 'batch' && !taskModal.editingId ? ' zt-modal-batch' : ''),
               role: 'dialog',
               'aria-modal': 'true',
-              'aria-label': '新建任务',
+              'aria-label': taskModal.editingId ? '编辑任务' : '新建任务',
               onClick: (event) => event.stopPropagation(),
             },
             h(
               'div',
               { className: 'zt-modal-head' },
-              h('span', { className: 'zt-modal-title' }, '新建任务'),
+              h('span', { className: 'zt-modal-title' }, taskModal.editingId ? '编辑任务' : '新建任务'),
               h(
                 'button',
                 { className: 'zt-modal-close', type: 'button', title: '关闭', 'aria-label': '关闭', onClick: () => setTaskModal(null) },
                 h(GlyphIcon, { name: 'close', size: 16 }),
               ),
             ),
-            h(
+            taskModal.editingId
+              ? null
+              : h(
               'div',
               { className: 'zt-task-modal-tabs', role: 'tablist', 'aria-label': '新建任务方式' },
               h(
@@ -11764,7 +12018,7 @@ window.__ModuleLoader__.load({
                     : null,
                 ),
               ),
-              h(
+              taskModal.editingId ? null : h(
                 'div',
                 { className: 'zt-field', onClick: (event) => event.stopPropagation() },
                 fieldLabel('关联研发需求', false),
@@ -11987,8 +12241,10 @@ window.__ModuleLoader__.load({
                   )
                 : h(
                     'button',
-                    { className: 'zt-btn zt-btn-primary', type: 'button', disabled: taskModal.submitting, onClick: submitTaskModal },
-                    taskModal.submitting ? '创建中…' : '确定',
+                    { className: 'zt-btn zt-btn-primary', type: 'button', disabled: taskModal.submitting || taskModal.loading, onClick: submitTaskModal },
+                    taskModal.submitting
+                      ? taskModal.editingId ? '保存中…' : '创建中…'
+                      : taskModal.editingId ? '保存' : '确定',
                   ),
             ),
           ),
@@ -14557,7 +14813,7 @@ window.__ModuleLoader__.load({
                         })();
                         return h(
                           'tr',
-                          { key: item.id },
+                          { key: item.id, onContextMenu: (event) => openTaskRowMenu(event, item) },
                           h(
                             'td',
                             { className: 'zt-team-col-check' },
@@ -16729,10 +16985,11 @@ window.__ModuleLoader__.load({
         const width = 210;
         const viewportW = typeof window !== 'undefined' ? window.innerWidth || 1200 : 1200;
         const viewportH = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
-        const estimated = 236;
+        const estimated = 270;
         const left = clamp(calendarTaskMenu.x, 8, Math.max(8, viewportW - width - 8));
         const top = clamp(calendarTaskMenu.y, 8, Math.max(8, viewportH - estimated - 8));
         const actions = [
+          ['edit', '编辑任务', 'edit'],
           ['status', '修改任务状态', 'refresh'],
           ['deadline', '修改截止日期', 'calendar'],
           ['assignee', '修改指派人', 'edit'],
@@ -17000,8 +17257,14 @@ window.__ModuleLoader__.load({
           if (boardStartTo && begin > boardStartTo) return false;
           return true;
         };
+        const matchesDelayed = (project) =>
+          boardDelayed !== 'yes' || iterationsOf(project).some((it) => it && it.delayed === true);
         const matchesBoardFilter = (project) =>
-          matchesQuery(project) && matchesType(project) && matchesOwner(project) && matchesStartDate(project);
+          matchesQuery(project) &&
+          matchesType(project) &&
+          matchesOwner(project) &&
+          matchesStartDate(project) &&
+          matchesDelayed(project);
         const matchedProjects = projects.filter(matchesBoardFilter);
         const visibleProjects = sortedProjects().filter(
           (project) => statusKey(project.status) === boardStatus && matchesBoardFilter(project),
@@ -17360,6 +17623,22 @@ window.__ModuleLoader__.load({
                 ),
               ),
               h(
+                'label',
+                { className: 'zt-board-filter-group' },
+                h('span', { className: 'zt-board-filter-label' }, '延期迭代'),
+                h(
+                  'select',
+                  {
+                    className: 'zt-board-delayed-filter',
+                    value: boardDelayed,
+                    'aria-label': '按延期迭代筛选',
+                    onChange: (event) => setBoardDelayed(event.target.value),
+                  },
+                  h('option', { value: 'all' }, '全部'),
+                  h('option', { value: 'yes' }, '有延期迭代'),
+                ),
+              ),
+              h(
                 'div',
                 { className: 'zt-board-filter-group zt-board-date-filter-group' },
                 h('span', { className: 'zt-board-filter-label' }, '开始日期'),
@@ -17506,7 +17785,12 @@ window.__ModuleLoader__.load({
                 : h(
                     'div',
                     { className: 'zt-board-section-empty' },
-                    query || boardOwner !== 'all' || boardType !== 'all' || boardStartFrom || boardStartTo
+                    query ||
+                    boardOwner !== 'all' ||
+                    boardType !== 'all' ||
+                    boardStartFrom ||
+                    boardStartTo ||
+                    boardDelayed !== 'all'
                       ? '暂无匹配项目'
                       : '暂无项目',
                   ),
@@ -23362,8 +23646,8 @@ body[data-ds-dark-theme] .zt-main-board{background:var(--td-bg-color-page);--zt-
 .zt-board-type-tab{height:28px;padding:0 12px;border:0;border-radius:6px;background:transparent;color:var(--td-text-color-secondary);font:inherit;font-size:12px;line-height:18px;white-space:nowrap;cursor:pointer}
 .zt-board-type-tab:hover{color:var(--td-text-color-primary)}
 .zt-board-type-tab-active{background:var(--td-bg-color-container);color:var(--td-brand-color);font-weight:500;box-shadow:0 1px 2px rgba(0,0,0,.08)}
-.zt-board-owner-filter{height:32px;min-width:140px;max-width:100%;box-sizing:border-box;padding:0 8px;border:1px solid var(--td-component-border);border-radius:8px;background:var(--td-bg-color-container);color:var(--td-text-color-primary);font:inherit;font-size:12px;line-height:20px;cursor:pointer;outline:none}
-.zt-board-owner-filter:focus{border-color:var(--td-brand-color);box-shadow:0 0 0 2px var(--td-brand-color-light)}
+.zt-board-owner-filter,.zt-board-delayed-filter{height:32px;min-width:140px;max-width:100%;box-sizing:border-box;padding:0 8px;border:1px solid var(--td-component-border);border-radius:8px;background:var(--td-bg-color-container);color:var(--td-text-color-primary);font:inherit;font-size:12px;line-height:20px;cursor:pointer;outline:none}
+.zt-board-owner-filter:focus,.zt-board-delayed-filter:focus{border-color:var(--td-brand-color);box-shadow:0 0 0 2px var(--td-brand-color-light)}
 .zt-board-date-filter{height:32px;box-sizing:border-box;padding:0 8px;border:1px solid var(--td-component-border);border-radius:8px;background:var(--td-bg-color-container);color:var(--td-text-color-primary);font:inherit;font-size:12px;line-height:20px;outline:none}
 .zt-board-date-filter:focus{border-color:var(--td-brand-color);box-shadow:0 0 0 2px var(--td-brand-color-light)}
 .zt-board-filter-clear{height:28px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--td-brand-color);font:inherit;font-size:12px;line-height:18px;cursor:pointer}

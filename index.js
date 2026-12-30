@@ -2086,11 +2086,14 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
       const failed = [];
       let updated = 0;
       let cursor = 0;
+      const affectedExecIds = new Set();
       const worker = async () => {
         while (cursor < ids.length) {
           const id = ids[cursor];
           cursor += 1;
           try {
+            const execId = teamExecIdOfTask(id);
+            if (execId) affectedExecIds.add(execId);
             if (update.executionId) await client.setTaskExecution(id, update.executionId);
             if (update.statusKey) await client.changeTaskStatus(id, update.statusKey);
             if (update.assignedTo) await client.assignTask(id, update.assignedTo);
@@ -2106,7 +2109,8 @@ const readBody = (req, maxBytes = 2 * 1024 * 1024) =>
       invalidate('items:');
       invalidate('dashboard');
       invalidate('my-tasks');
-      invalidateTeamTasks();
+      if (affectedExecIds.size) affectedExecIds.forEach((execId) => invalidateTeamTasks(execId));
+      else invalidateTeamTasks();
       return json(res, 200, { ok: true, updated, failed });
     }
 

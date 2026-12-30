@@ -1,7 +1,7 @@
 {
-  "version": "0.2.55",
-  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.55.zip",
-  "notes": "设置中新增左侧栏模块显示/隐藏；BI 视图移除顶部汇总统计行。",
-  "sha256": "3d1ab6848a124aff352759cd34f7771339b91cc55225c3a8a4e39f59cbeae1c9",
-  "size": 939193
+  "version": "0.2.56",
+  "url": "https://raw.githubusercontent.com/shuzitansuo/dsh-zentao-shuzitansuo/main/dist/dsh-zentao-0.2.56.zip",
+  "notes": "日历任务支持右键编辑；任务视图支持右键删除与快速刷新；BI 新增延期迭代筛选。",
+  "sha256": "a25c425802d5059eb57b641d5569f5af7d0c81f74705f0259509ea24a90cff85",
+  "size": 941694
 }
